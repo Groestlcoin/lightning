@@ -1,0 +1,53 @@
+name: Static release build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build static release artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out release tag and submodules
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Read version from .version
+        id: version
+        run: |
+          version="$(tr -d '\r\n' < .version)"
+          if [[ -z "$version" ]]; then
+            echo ".version is empty" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build static binaries
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: tools/reprobuild --version "$VERSION" --jobs 2 build all
+
+      - name: Build source archive
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: tools/reprobuild --version "$VERSION" --jobs 2 zip
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: clightning-${{ steps.version.outputs.version }}-static
+          path: |
+            release/clightning-${{ steps.version.outputs.version }}-static-amd64.tar.xz
+            release/clightning-${{ steps.version.outputs.version }}-static-arm64.tar.xz
+            release/clightning-${{ steps.version.outputs.version }}-static-armhf.tar.xz
+            release/clightning-${{ steps.version.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 30
