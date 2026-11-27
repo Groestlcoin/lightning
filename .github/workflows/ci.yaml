@@ -6,7 +6,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: ['Ubuntu-22.04']
+        os: ['Ubuntu-22.04', 'Ubuntu-24.04', 'Ubuntu-26.04']
     steps:
       - name: Checkout
         uses: actions/checkout@v7
