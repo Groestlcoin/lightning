@@ -19,7 +19,7 @@ reproduce a release, and there is no reason to shut out a co-signer on Ubuntu
 The matrix is data (nix/release-rows), read here and by the flake with no
 tooling on either side, so there is one source of truth.
 
-  fetch                  bitcoin-cli tarballs + SHA256SUMS.asc, GPG-verified
+  fetch                  groestlcoin-cli tarballs + SHA256SUMS.asc, GPG-verified
   build    [archs]       tarball per arch, as a Nix output
   vls      [archs]       remote_hsmd_socket per arch, a Nix output
                          -- NOT part of `all`: this release ships no VLS
@@ -517,12 +517,12 @@ class Driver:
     # --- verbs ------------------------------------------------------------
 
     def verb_fetch(self) -> None:
-        """bitcoin-cli, GPG-verified, into the cache the image build reads."""
-        bv = self.pins()["BITCOIN_VERSION"]
+        """groestlcoin-cli, GPG-verified, into the cache the image build reads."""
+        bv = self.pins()["GROESTLCOIN_VERSION"]
         out = Path(self.args.out)
         (out / "cache").mkdir(parents=True, exist_ok=True)
-        run(str(self.top / "contrib/reprobuild/fetch-bitcoin.sh"),
-            f"--cache={out}/cache/bitcoin-{bv}")
+        run(str(self.top / "contrib/reprobuild/fetch-groestlcoin.sh"),
+            f"--cache={out}/cache/groestlcoin-{bv}")
 
     def _artifacts(self, specs: list[tuple[str, str, int, str]]) -> list[Path]:
         """Build (attr, file name, mode, override) specs in one nix build and
@@ -660,8 +660,8 @@ class Driver:
     def verb_docker(self) -> None:
         self.prepare_tree()
         ver, out = self.version(), Path(self.args.out)
-        bv = self.pins()["BITCOIN_VERSION"]
-        bitcoin = out / f"cache/bitcoin-{bv}"
+        bv = self.pins()["GROESTLCOIN_VERSION"]
+        groestlcoin = out / f"cache/groestlcoin-{bv}"
         layoutdir = out / "docker"
         images = ["lightningd"] + (["lightningd-vls"] if RELEASE_SHIPS_VLS else [])
         sde = int(time.mktime(time.strptime(self.args.mtime + " +0000", "%Y-%m-%d %z")))
@@ -1066,7 +1066,7 @@ class Driver:
 
     def good_sigs(self, manifest: Path, sigprefix: Path) -> int:
         """Count good signatures from the committed keyring, the way `fetch`
-        counts them over Bitcoin Core's: gpg's exit status answers a different
+        counts them over Groestlcoin Core's: gpg's exit status answers a different
         question, since a file may carry signatures from keys we do not vendor."""
         n = 0
         with tempfile.TemporaryDirectory() as home:

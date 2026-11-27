@@ -7,11 +7,11 @@
 #
 #   contrib/reprobuild/vls-regtest.sh --tarball=<clightning-...-amd64.tar.xz> \
 #       --signer=<remote_hsmd_socket-...-amd64> --vlsd=<dir>/bin/vlsd \
-#       --bitcoin=<dir>/bin
+#       --groestlcoin=<dir>/bin
 #
-# It is deliberately outside the derivation: it needs bitcoind, a
+# It is deliberately outside the derivation: it needs groestlcoin, a
 # writable directory and several minutes, none of which belong in a build.
-# `tools/reprobuild` supplies the paths -- vlsd and bitcoind from the certified
+# `tools/reprobuild` supplies the paths -- vlsd and groestlcoin from the certified
 # nixpkgs, so the test does not depend on what the host happens to have
 # installed.
 #
@@ -31,7 +31,7 @@ set -eu
 TARBALL=
 SIGNER=
 VLSD=
-BITCOIN_BIN=
+GROESTLCOIN_BIN=
 KEEP=0
 TIMEOUT=300
 for arg; do
@@ -39,13 +39,13 @@ for arg; do
     --tarball=*) TARBALL=${arg#*=} ;;
     --signer=*) SIGNER=${arg#*=} ;;
     --vlsd=*) VLSD=${arg#*=} ;;
-    --bitcoin=*) BITCOIN_BIN=${arg#*=} ;;
+    --groestlcoin=*) GROESTLCOIN_BIN=${arg#*=} ;;
     --keep) KEEP=1 ;;
     --timeout=*) TIMEOUT=${arg#*=} ;;
     *) echo "unknown arg $arg" >&2; exit 1 ;;
     esac
 done
-for v in TARBALL SIGNER VLSD BITCOIN_BIN; do
+for v in TARBALL SIGNER VLSD GROESTLCOIN_BIN; do
     eval "val=\$$v"
     [ -n "$val" ] || { echo "vls-regtest: --$(echo "$v" | tr 'A-Z_' 'a-z-') is required" >&2; exit 1; }
 done
@@ -54,29 +54,29 @@ done
 [ -x "$VLSD" ] || { echo "vls-regtest: no $VLSD" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-# Ports are derived from the pid rather than fixed: bitcoind is started
+# Ports are derived from the pid rather than fixed: groestlcoin is started
 # detached, so a run that dies before its cleanup (the first one here did,
 # on a vlsd panic) leaves a daemon holding the port and every later run
 # fails at startup with nothing but "Error during initialization".
 RPCPORT=$((18000 + $$ % 1000))
 LNPORT=$((19000 + $$ % 1000))
 VLS_PORT=$((7700 + $$ % 100))
-# The signer panics unless BITCOIND_RPC_URL, VLS_NETWORK and VLS_CLN_VERSION
+# The signer panics unless GROESTLCOIND_RPC_URL, VLS_NETWORK and VLS_CLN_VERSION
 # are all set (vls-proxy/src/util/env_var.rs), and lightningd -- which only
 # sees an hsmd that never answers -- then hangs with no error of its own.  The
 # released -vls image was missing two of the three.
 VLS_NETWORK=regtest
 export VLS_PORT VLS_NETWORK
 # Set once the RPC port is known, below.
-BITCOIND_RPC_URL=
-export BITCOIND_RPC_URL
+GROESTLCOIND_RPC_URL=
+export GROESTLCOIND_RPC_URL
 
 cleanup() {
     [ -n "${LN_PID:-}" ] && kill "$LN_PID" 2>/dev/null
     [ -n "${VLSD_PID:-}" ] && kill "$VLSD_PID" 2>/dev/null
-    # bitcoind is detached, so ask it to stop rather than killing a pid that
+    # groestlcoin is detached, so ask it to stop rather than killing a pid that
     # is not ours; fall back to the pid if the RPC is already gone.
-    "$BITCOIN_BIN/bitcoin-cli" -datadir="$tmp/btc" stop >/dev/null 2>&1 ||
+    "$GROESTLCOIN_BIN/groestlcoin-cli" -datadir="$tmp/grs" stop >/dev/null 2>&1 ||
         { [ -n "${BTC_PID:-}" ] && kill "$BTC_PID" 2>/dev/null; }
     sleep 2
     if [ "$KEEP" = 1 ]; then
@@ -93,7 +93,7 @@ echo "vls-regtest: $(basename "$TARBALL") + $(basename "$SIGNER")"
 # the signer holds the key, and CLN's hsmd only proxies), at
 # <datadir>/../<network>/hsm_secret -- a sibling of the datadir that it does
 # not create itself.
-mkdir -p "$tmp/tree" "$tmp/ln" "$tmp/vls" "$tmp/btc" "$tmp/regtest"
+mkdir -p "$tmp/tree" "$tmp/ln" "$tmp/vls" "$tmp/grs" "$tmp/regtest"
 tar -xf "$TARBALL" -C "$tmp/tree"
 # Located, not spelled out: the install prefix belongs to the release
 # derivation, not to this harness.
@@ -105,13 +105,13 @@ if [ -z "$LIGHTNINGD" ] || [ -z "$CLI" ]; then
 fi
 [ -x "$LIGHTNINGD" ] || { echo "vls-regtest: the tarball has no usr/bin/lightningd" >&2; exit 1; }
 
-# --- bitcoind ---------------------------------------------------------------
-cat > "$tmp/btc/bitcoin.conf" <<EOF
+# --- groestlcoin ---------------------------------------------------------------
+cat > "$tmp/grs/groestlcoin.conf" <<EOF
 regtest=1
 server=1
 # No P2P at all: this node talks to nobody, and the regtest default port
 # (18445) is what actually collided between runs -- the RPC port was never
-# the problem.  bitcoind refuses to start if it cannot bind, so turning
+# the problem.  groestlcoin refuses to start if it cannot bind, so turning
 # listening off removes a whole class of "Error during initialization".
 # (No backticks in this heredoc: it is unquoted, so they would run.)
 listen=0
@@ -121,15 +121,15 @@ fallbackfee=0.0002
 [regtest]
 rpcport=$RPCPORT
 EOF
-"$BITCOIN_BIN/bitcoind" -datadir="$tmp/btc" -daemonwait >/dev/null
-BTC_PID=$(pgrep -n -f "bitcoind -datadir=$tmp/btc" || true)
-BITCOIND_RPC_URL="http://repro:repro@127.0.0.1:$RPCPORT"
-echo "vls-regtest: bitcoind rpc $RPCPORT, signer port $VLS_PORT"
-btccli() { "$BITCOIN_BIN/bitcoin-cli" -datadir="$tmp/btc" -rpcwait "$@"; }
+"$GROESTLCOIN_BIN/groestlcoind" -datadir="$tmp/grs" -daemonwait >/dev/null
+BTC_PID=$(pgrep -n -f "groestlcoind -datadir=$tmp/grs" || true)
+GROESTLCOIND_RPC_URL="http://repro:repro@127.0.0.1:$RPCPORT"
+echo "vls-regtest: groestlcoind rpc $RPCPORT, signer port $VLS_PORT"
+btccli() { "$GROESTLCOIN_BIN/groestlcoin-cli" -datadir="$tmp/grs" -rpcwait "$@"; }
 btccli createwallet repro >/dev/null 2>&1 || btccli loadwallet repro >/dev/null 2>&1 || true
 addr=$(btccli getnewaddress)
 btccli generatetoaddress 101 "$addr" >/dev/null
-echo "vls-regtest: bitcoind at height $(btccli getblockcount)"
+echo "vls-regtest: groestlcoind at height $(btccli getblockcount)"
 
 # --- the signer -------------------------------------------------------------
 #
@@ -149,8 +149,8 @@ VLSD_PID=$!
 # --- lightningd, with the signer as hsmd ------------------------------------
 VLS_CLN_VERSION="$CLN_VERSION" "$LIGHTNINGD" \
     --network=regtest --lightning-dir="$tmp/ln" \
-    --bitcoin-rpcuser=repro --bitcoin-rpcpassword=repro \
-    --bitcoin-rpcconnect=127.0.0.1 --bitcoin-rpcport="$RPCPORT" \
+    --groestlcoin-rpcuser=repro --groestlcoin-rpcpassword=repro \
+    --groestlcoin-rpcconnect=127.0.0.1 --groestlcoin-rpcport="$RPCPORT" \
     --subdaemon=hsmd:"$SIGNER" \
     --log-level=debug --log-file="$tmp/ln/log" \
     --addr=127.0.0.1:"$LNPORT" &

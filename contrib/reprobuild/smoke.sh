@@ -14,7 +14,7 @@ ldd "$lightningd_bin" 2>&1 | head -2
 echo "=== --version"
 lightningd --version
 lightning-cli --version
-echo "=== regtest start without bitcoind (expect: bcli fails to reach bitcoin-cli, lightningd exits)"
+echo "=== regtest start without groestlcoind (expect: bcli fails to reach groestlcoin-cli, lightningd exits)"
 mkdir -p /tmp/ln
 # Through a file, not a pipe: `cmd | tail` would make $? tail's status, so
 # the exit code reported here would always be tail's 0 and this check would

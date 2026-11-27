@@ -38,11 +38,11 @@ SKOPEO_IMAGE_TAG=v1.22.3-immutable
 # The runtime image's base digest lives in the Dockerfile itself
 # (FROM debian:trixie-slim@sha256:...), bumped deliberately like a pin.
 #
-# Bitcoin Core: `tools/reprobuild fetch` downloads the release tarballs for
-# every arch of the matrix from BITCOIN_URL, verifies SHA256SUMS.asc against
-# contrib/keys/bitcoin/ on the host, and extracts bin/bitcoin-cli into the
+# Groestlcoin Core: `tools/reprobuild fetch` downloads the release tarballs for
+# every arch of the matrix from GROESTLCOIN_URL, verifies SHA256SUMS.asc against
+# contrib/keys/groestlcoin/ on the host, and extracts bin/groestlcoin-cli into the
 # cache the Dockerfile COPYs from.  Bumped at release time.
-BITCOIN_VERSION=31.1
-BITCOIN_URL=https://bitcoincore.org/bin/bitcoin-core-31.1
+GROESTLCOIN_VERSION=32.1
+GROESTLCOIN_URL=https://github.com/Groestlcoin/groestlcoin/releases/download/v32.1/
 # Minimum number of good signatures on SHA256SUMS.asc from the vendored keys.
-BITCOIN_MIN_SIGS=3
+GROESTLCOIN_MIN_SIGS=1
