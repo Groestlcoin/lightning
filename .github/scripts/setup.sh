@@ -54,7 +54,7 @@ sudo eatmydata apt-get install --no-install-recommends --allow-unauthenticated -
      python3-setuptools \
      qemu-system \
      qemu-system-arm \
-     qemu-user-static \
+     qemu-user-binfmt \
      shellcheck \
      software-properties-common \
      sudo \
