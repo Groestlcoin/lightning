@@ -21,10 +21,6 @@ jobs:
           path: release/*.tar.xz
           if-no-files-found: error
           retention-days: 7
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: clightning-${{ github.sha }}-Ubuntu-22.04
 
   noble:
     runs-on: ubuntu-latest
@@ -43,10 +39,6 @@ jobs:
           path: release/*.tar.xz
           if-no-files-found: error
           retention-days: 7
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: clightning-${{ github.sha }}-Ubuntu-24.04
 
   resolute:
     runs-on: ubuntu-latest
@@ -65,7 +57,3 @@ jobs:
           path: release/*.tar.xz
           if-no-files-found: error
           retention-days: 7
-      - name: Download artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: clightning-${{ github.sha }}-Ubuntu-26.04
