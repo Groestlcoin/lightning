@@ -938,31 +938,29 @@ where
             // the user-code, which may require some cleanups or
             // similar.
             tokio::select! {
-                    e = self.dispatch_one(&mut input, &self.plugin) => {
-                        if let Err(e) = e {
-                return Err(e)
-                        }
-            },
-            v = receiver.recv() => {
-                        output.lock().await.send(
-                v.context("internal communication error")?
-                        ).await?;
-            },
-                }
+                msg = input.next() => {
+                    if let Some(reply) = self.dispatch_message(msg, &self.plugin)? {
+                        output.lock().await.send(reply).await?;
+                    }
+                },
+                v = receiver.recv() => {
+                    output.lock().await.send(
+                        v.context("internal communication error")?
+                    ).await?;
+                },
+            }
         }
     }
 
-    /// Dispatch one server-side event and then return. Just so we
-    /// have a nicer looking `select` statement in `run` :-)
-    async fn dispatch_one<I>(
+    /// Dispatch one decoded message. Returns an optional immediate reply
+    /// (e.g. a JSON-RPC parse error) for the driver loop to write directly,
+    /// keeping `select!` branches cancel-safe and avoiding channel deadlocks.
+    fn dispatch_message(
         &self,
-        input: &mut FramedRead<I, JsonRpcCodec>,
+        msg: Option<Result<messages::JsonRpc<messages::Notification, messages::Request>, Error>>,
         plugin: &Plugin<S>,
-    ) -> Result<(), Error>
-    where
-        I: Send + AsyncReadExt + Unpin,
-    {
-        match input.next().await {
+    ) -> Result<Option<serde_json::Value>, Error> {
+        match msg {
             Some(Ok(msg)) => {
                 trace!("Received a message: {:?}", msg);
                 match msg {
@@ -992,9 +990,17 @@ where
                         let method_str = method.to_string();
 
                         if let Some(callback) = self.hooks.get(method) {
-                            let call = callback(plugin.clone(), params);
+                            let call =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    callback(plugin.clone(), params)
+                                }));
                             tokio::spawn(async move {
-                                let res = std::panic::AssertUnwindSafe(call).catch_unwind().await;
+                                let res = match call {
+                                    Ok(fut) => {
+                                        std::panic::AssertUnwindSafe(fut).catch_unwind().await
+                                    }
+                                    Err(panic) => Err(panic),
+                                };
                                 match res {
                                     Ok(Ok(v)) => {
                                         let _ = plugin
@@ -1082,9 +1088,17 @@ where
                                 })?,
                             };
 
-                            let call = callback(plugin.clone(), params);
+                            let call =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    callback(plugin.clone(), params)
+                                }));
                             tokio::spawn(async move {
-                                let res = std::panic::AssertUnwindSafe(call).catch_unwind().await;
+                                let res = match call {
+                                    Ok(fut) => {
+                                        std::panic::AssertUnwindSafe(fut).catch_unwind().await
+                                    }
+                                    Err(panic) => Err(panic),
+                                };
                                 match res {
                                     Ok(Ok(v)) => {
                                         let _ = plugin
@@ -1124,7 +1138,7 @@ where
                                 }
                             });
                         }
-                        Ok(())
+                        Ok(None)
                     }
                     messages::JsonRpc::CustomNotification(request) => {
                         // This code handles notifications
@@ -1142,38 +1156,64 @@ where
                         // Send to notification to the wildcard
                         // subscription "*" it it exists
                         if let Some(cb) = &self.wildcard_subscription {
-                            let call = cb(plugin.clone(), params.clone());
-                            tokio::spawn(async move {
-                                match std::panic::AssertUnwindSafe(call).catch_unwind().await {
-                                    Ok(Err(e)) => {
-                                        log::warn!("Wildcard notification handler error: '{e}'");
-                                    }
-                                    Err(_) => {
-                                        log::error!("Wildcard notification handler panicked");
-                                    }
-                                    Ok(Ok(())) => {}
+                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                cb(plugin.clone(), params.clone())
+                            })) {
+                                Ok(call) => {
+                                    tokio::spawn(async move {
+                                        match std::panic::AssertUnwindSafe(call)
+                                            .catch_unwind()
+                                            .await
+                                        {
+                                            Ok(Err(e)) => {
+                                                log::warn!(
+                                                    "Wildcard notification handler error: '{e}'"
+                                                );
+                                            }
+                                            Err(_) => {
+                                                log::error!(
+                                                    "Wildcard notification handler panicked"
+                                                );
+                                            }
+                                            Ok(Ok(())) => {}
+                                        }
+                                    });
                                 }
-                            });
+                                Err(_) => {
+                                    log::error!("Wildcard notification handler panicked");
+                                }
+                            }
                         }
 
                         // Find the appropriate callback and process it
                         // We'll log a warning if no handler is defined
                         match self.subscriptions.get(method) {
                             Some(cb) => {
-                                let call = cb(plugin.clone(), params.clone());
-                                tokio::spawn(async move {
-                                    match std::panic::AssertUnwindSafe(call).catch_unwind().await {
-                                        Ok(Err(e)) => {
-                                            log::warn!("Notification handler error: '{e}'");
-                                        }
-                                        Err(_) => {
-                                            log::error!(
-                                                "Notification handler error: handler panicked"
-                                            );
-                                        }
-                                        Ok(Ok(())) => {}
+                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    cb(plugin.clone(), params.clone())
+                                })) {
+                                    Ok(call) => {
+                                        tokio::spawn(async move {
+                                            match std::panic::AssertUnwindSafe(call)
+                                                .catch_unwind()
+                                                .await
+                                            {
+                                                Ok(Err(e)) => {
+                                                    log::warn!("Notification handler error: '{e}'");
+                                                }
+                                                Err(_) => {
+                                                    log::error!(
+                                                        "Notification handler error: handler panicked"
+                                                    );
+                                                }
+                                                Ok(Ok(())) => {}
+                                            }
+                                        });
                                     }
-                                });
+                                    Err(_) => {
+                                        log::error!("Notification handler error: handler panicked");
+                                    }
+                                }
                             }
                             None => {
                                 if self.wildcard_subscription.is_none() {
@@ -1184,12 +1224,11 @@ where
                                 }
                             }
                         };
-                        Ok(())
+                        Ok(None)
                     }
                     messages::JsonRpc::Error(rpc_error) => {
                         log::warn!("Error in json decoder: {rpc_error}");
-                        plugin.sender.send(rpc_error).await?;
-                        Ok(())
+                        Ok(Some(rpc_error))
                     }
                 }
             }
@@ -1262,15 +1301,29 @@ pub enum FeatureBitsKind {
     Init,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
+const JSONRPC_INTERNAL_ERROR: i32 = -32603;
+
+#[derive(Clone, serde::Serialize, Debug)]
 struct RpcError {
-    pub code: Option<i32>,
+    pub code: i32,
     pub message: String,
     pub data: Option<serde_json::Value>,
 }
+
 fn parse_error(error: &anyhow::Error) -> RpcError {
-    if let Ok(o) = serde_json::from_str::<RpcError>(&error.to_string()) {
-        o
+    #[derive(serde::Deserialize)]
+    struct RawRpcError {
+        code: Option<i32>,
+        message: String,
+        data: Option<serde_json::Value>,
+    }
+
+    if let Ok(o) = serde_json::from_str::<RawRpcError>(&error.to_string()) {
+        RpcError {
+            code: o.code.unwrap_or(JSONRPC_INTERNAL_ERROR),
+            message: o.message,
+            data: o.data,
+        }
     } else {
         let message = error
             .chain()
@@ -1278,7 +1331,7 @@ fn parse_error(error: &anyhow::Error) -> RpcError {
             .collect::<Vec<_>>()
             .join(": ");
         RpcError {
-            code: Some(-32700),
+            code: JSONRPC_INTERNAL_ERROR,
             message,
             data: None,
         }
@@ -1303,12 +1356,40 @@ mod test {
 
         let rpc_error = parse_error(&err);
 
-        assert_eq!(rpc_error.code, Some(-32700));
+        assert_eq!(rpc_error.code, JSONRPC_INTERNAL_ERROR);
         assert_eq!(
             rpc_error.message,
             "failed to load config: config file missing: No such file or directory (os error 2)"
         );
         assert_eq!(rpc_error.data, None);
+    }
+
+    #[test]
+    fn parse_error_preserves_explicit_code() {
+        let err = anyhow!(
+            "{}",
+            json!({"code": -32602, "message": "invalid param", "data": {"field": "x"}})
+        );
+        let rpc_error = parse_error(&err);
+
+        assert_eq!(rpc_error.code, -32602);
+        assert_eq!(rpc_error.message, "invalid param");
+        assert_eq!(rpc_error.data, Some(json!({"field": "x"})));
+    }
+
+    #[test]
+    fn parse_error_defaults_missing_or_null_code() {
+        for raw in [
+            json!({"message": "missing code"}),
+            json!({"code": null, "message": "null code"}),
+        ] {
+            let err = anyhow!("{raw}");
+            let rpc_error = parse_error(&err);
+            assert_eq!(rpc_error.code, JSONRPC_INTERNAL_ERROR);
+
+            let serialized = serde_json::to_value(&rpc_error).unwrap();
+            assert_eq!(serialized["code"], JSONRPC_INTERNAL_ERROR);
+        }
     }
 
     fn dummy_configuration() -> Configuration {
@@ -1361,8 +1442,7 @@ mod test {
             .unwrap();
 
         driver
-            .dispatch_one(&mut framed_in, &driver.plugin)
-            .await
+            .dispatch_message(framed_in.next().await, &driver.plugin)
             .unwrap();
 
         let response = receiver.recv().await.unwrap();
@@ -1411,8 +1491,7 @@ mod test {
             .unwrap();
 
         driver
-            .dispatch_one(&mut framed_in, &driver.plugin)
-            .await
+            .dispatch_message(framed_in.next().await, &driver.plugin)
             .unwrap();
 
         let response = receiver.recv().await.unwrap();
@@ -1478,8 +1557,7 @@ mod test {
             .unwrap();
 
         driver
-            .dispatch_one(&mut framed_in, &driver.plugin)
-            .await
+            .dispatch_message(framed_in.next().await, &driver.plugin)
             .unwrap();
 
         let response = receiver.recv().await.unwrap();
@@ -1524,8 +1602,7 @@ mod test {
             .unwrap();
 
         driver
-            .dispatch_one(&mut framed_in, &driver.plugin)
-            .await
+            .dispatch_message(framed_in.next().await, &driver.plugin)
             .unwrap();
 
         let response = receiver.recv().await.unwrap();
@@ -1572,13 +1649,230 @@ mod test {
             .unwrap();
 
         driver
-            .dispatch_one(&mut framed_in, &driver.plugin)
-            .await
+            .dispatch_message(framed_in.next().await, &driver.plugin)
             .unwrap();
 
         let response = receiver.recv().await.unwrap();
         assert_eq!(response["id"], 888);
         assert!(response.get("error").is_some());
         assert_eq!(response["error"]["message"], "recover rpc failed");
+    }
+
+    #[tokio::test]
+    async fn test_sync_callback_panics_do_not_kill_driver() {
+        let (mut master_write, plugin_read) = tokio::io::duplex(4096);
+        let (plugin_write, master_read) = tokio::io::duplex(4096);
+        let mut master_read = FramedRead::new(master_read, JsonCodec::default());
+
+        let start_fut = Builder::new(plugin_read, plugin_write)
+            .with_logging(false)
+            .hook("htlc_accepted", |_p: Plugin<()>, _r| {
+                panic!("sync hook panic");
+                #[allow(unreachable_code)]
+                async {
+                    Ok(json!({"result": "continue"}))
+                }
+            })
+            .rpcmethod(
+                "sync_panic_rpc",
+                "panics before returning future",
+                |_p: Plugin<()>, _r| {
+                    panic!("sync rpc panic");
+                    #[allow(unreachable_code)]
+                    async {
+                        Ok(json!({}))
+                    }
+                },
+            )
+            .rpcmethod("ping", "healthy rpc", |_p: Plugin<()>, _r| async {
+                Ok(json!({"ok": true}))
+            })
+            .subscribe("*", |_p: Plugin<()>, _r| {
+                panic!("sync wildcard notification panic");
+                #[allow(unreachable_code)]
+                async {
+                    Ok(())
+                }
+            })
+            .subscribe("sync_panic_notif", |_p: Plugin<()>, _r| {
+                panic!("sync notification panic");
+                #[allow(unreachable_code)]
+                async {
+                    Ok(())
+                }
+            })
+            .start(());
+
+        let handshake_fut = async {
+            master_write
+                .write_all(
+                    b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getmanifest\",\"params\":{}}\n\n",
+                )
+                .await
+                .unwrap();
+            let _ = master_read.next().await.unwrap().unwrap().unwrap();
+            master_write
+                .write_all(
+                    concat!(
+                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"init\",\"params\":{",
+                        "\"options\":{},",
+                        "\"configuration\":{",
+                        "\"lightning-dir\":\"/tmp\",",
+                        "\"rpc-file\":\"lightning-rpc\",",
+                        "\"startup\":true,",
+                        "\"network\":\"regtest\",",
+                        "\"feature_set\":{}",
+                        "}}}\n\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let _ = master_read.next().await.unwrap().unwrap().unwrap();
+        };
+
+        let (plugin, ()) = tokio::join!(start_fut, handshake_fut);
+        let _plugin = plugin.unwrap().unwrap();
+
+        master_write
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"htlc_accepted\",\"params\":{}}\n\n",
+            )
+            .await
+            .unwrap();
+        let hook_resp = master_read.next().await.unwrap().unwrap().unwrap();
+        assert_eq!(hook_resp["id"], 10);
+        assert_eq!(
+            hook_resp["result"],
+            json!({"result": "fail", "failure_message": "2002"})
+        );
+
+        master_write
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"sync_panic_rpc\",\"params\":{}}\n\n",
+            )
+            .await
+            .unwrap();
+        let rpc_resp = master_read.next().await.unwrap().unwrap().unwrap();
+        assert_eq!(rpc_resp["id"], 11);
+        assert!(
+            rpc_resp["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("panicked")
+        );
+
+        master_write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"sync_panic_notif\",\"params\":{}}\n\n")
+            .await
+            .unwrap();
+
+        master_write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\",\"params\":{}}\n\n")
+            .await
+            .unwrap();
+        let ping_resp = master_read.next().await.unwrap().unwrap().unwrap();
+        assert_eq!(ping_resp["id"], 12);
+        assert_eq!(ping_resp["result"], json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn test_json_error_replies_not_dropped_under_channel_backpressure() {
+        use std::collections::HashSet;
+
+        let (mut master_write, plugin_read) = tokio::io::duplex(65536);
+        let (plugin_write, master_read) = tokio::io::duplex(65536);
+        let framed_in = FramedRead::new(plugin_read, JsonRpcCodec::default());
+        let output = Arc::new(Mutex::new(FramedWrite::new(
+            plugin_write,
+            JsonCodec::default(),
+        )));
+        let mut master_read = FramedRead::new(master_read, JsonCodec::default());
+
+        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        let (wait_handle, _) = tokio::sync::broadcast::channel(1);
+
+        let plugin = Plugin {
+            state: (),
+            options: HashMap::new(),
+            option_values: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            configuration: dummy_configuration(),
+            wait_handle,
+            sender: sender.clone(),
+        };
+
+        let mut rpcmethods: HashMap<String, AsyncCallback<()>> = HashMap::new();
+        rpcmethods.insert(
+            "sentinel".to_string(),
+            Box::new(|_p, _r| Box::pin(async { Ok(json!({"ok": true})) })),
+        );
+
+        let driver = PluginDriver {
+            plugin,
+            rpcmethods,
+            setconfig_callback: None,
+            hooks: HashMap::new(),
+            subscriptions: HashMap::new(),
+            wildcard_subscription: None,
+        };
+
+        // Pre-fill the bounded mpsc channel so receiver.recv() is immediately ready.
+        for id in 1..=4_i64 {
+            sender
+                .try_send(json!({"jsonrpc": "2.0", "id": id, "result": {}}))
+                .unwrap();
+        }
+
+        let driver_handle =
+            tokio::spawn(async move { driver.run(receiver, framed_in, output).await });
+
+        // Keep the channel saturated while malformed frames are processed.
+        let producer = tokio::spawn(async move {
+            for id in 5..=40_i64 {
+                sender
+                    .send(json!({"jsonrpc": "2.0", "id": id, "result": {}}))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let malformed_ids: HashSet<i64> = (1000..1032).collect();
+        for id in 1000..1032_i64 {
+            let bad = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"foo\",\"params\":[bad]}}\n\n"
+            );
+            master_write.write_all(bad.as_bytes()).await.unwrap();
+        }
+        master_write
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":9999,\"method\":\"sentinel\",\"params\":{}}\n\n",
+            )
+            .await
+            .unwrap();
+
+        let mut seen_normal = HashSet::new();
+        let mut seen_errors = HashSet::new();
+        let mut saw_sentinel = false;
+
+        while seen_normal.len() < 40 || !saw_sentinel {
+            let msg = master_read.next().await.unwrap().unwrap().unwrap();
+            let id = msg["id"].as_i64().unwrap();
+            if id == 9999 {
+                saw_sentinel = true;
+            } else if (1..=40).contains(&id) {
+                seen_normal.insert(id);
+            } else if malformed_ids.contains(&id) {
+                assert_eq!(msg["error"]["code"], -32700);
+                seen_errors.insert(id);
+            } else {
+                panic!("unexpected response id: {msg}");
+            }
+        }
+
+        assert_eq!(seen_errors, malformed_ids);
+
+        producer.await.unwrap();
+        drop(master_write);
+        let _ = driver_handle.await.unwrap();
     }
 }

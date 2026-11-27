@@ -2411,6 +2411,20 @@ def test_bcli(node_factory, bitcoind, chainparams):
     assert not resp["success"] and "decode failed" in resp["errmsg"]
 
 
+def test_bcli_sendrawtransaction_already_in_chain(node_factory, bitcoind):
+    """Sending a transaction that is already in the chain succeeds: bitcoind
+    refuses it as already in the UTXO set, which bcli takes as success."""
+    l1 = node_factory.get_node()
+
+    _, txid = l1.fundwallet(10**6)
+    rawtx = bitcoind.rpc.gettransaction(txid)["hex"]
+
+    resp = l1.rpc.call("sendrawtransaction", {"tx": rawtx, "allowhighfees": False})
+    assert resp["success"], resp
+    # The message differs between bitcoind versions, the error code does not.
+    assert "error code: -27" in resp["errmsg"]
+
+
 def test_bcli_concurrent(node_factory, bitcoind, executor):
     """Test bcli handles concurrent requests while `getblockfrompeer` retry is active.
 
@@ -2513,6 +2527,65 @@ def test_bcli_retry_timeout(node_factory, bitcoind):
     l1.daemon.wait_for_log(r"timed out after 3 seconds")
     assert l1.daemon.wait() != 0
     assert getblockfrompeer_count > 0
+
+
+def gettxout_failing(times=None):
+    """A bitcoind proxy mock for `gettxout` that fails the way bitcoind does
+    while it starts up: `times` times, then lets the calls through (never,
+    if None)."""
+    failed = 0
+
+    def mock(r):
+        nonlocal failed
+        if times is not None and failed >= times:
+            return None
+        failed += 1
+        return {"id": r["id"], "result": None,
+                "error": {"code": -28, "message": "Loading block index..."}}
+    return mock
+
+
+def test_bcli_getutxout_failure(node_factory, bitcoind):
+    """A failed `gettxout` doesn't make bcli answer that the output is
+    spent: it retries, and fails once `bitcoin-retry-timeout` has passed."""
+    l1 = node_factory.get_node(options={"bitcoin-retry-timeout": 5})
+    _, txid = l1.fundwallet(10**6)
+    out = only_one([o for o in l1.rpc.listfunds()["outputs"] if o["txid"] == txid])
+    args = {"txid": txid, "vout": out["output"]}
+
+    # An error that retrying can't fix comes back at once.
+    with pytest.raises(RpcError, match=r"command failed \(error code: -8"):
+        l1.rpc.call("getutxout", {"txid": "zz", "vout": 0})
+
+    l1.daemon.rpcproxy.mock_rpc("gettxout", gettxout_failing(times=2))
+    txo = l1.rpc.call("getutxout", args)
+    assert txo == {"amount": f"{10**6}sat", "script": out["scriptpubkey"]}
+    assert l1.daemon.rpcproxy.mock_counts["gettxout"] == 3
+
+    l1.daemon.rpcproxy.mock_rpc("gettxout", gettxout_failing())
+    with pytest.raises(RpcError, match="timeout on transient error"):
+        l1.rpc.call("getutxout", args)
+
+
+def test_bcli_getutxout_failure_fundchannel_cancel(node_factory, bitcoind):
+    """With `gettxout` failing for a while, `fundchannel_cancel` still finds
+    the funding tx, which was broadcast by another wallet (here bitcoind),
+    and doesn't forget the channel."""
+    l1, l2 = node_factory.get_nodes(2)
+    l1.fundwallet(10**7)
+    l1.connect(l2)
+
+    amount = 10**6
+    start = l1.rpc.fundchannel_start(l2.info["id"], amount)
+    prep = l1.rpc.txprepare([{start["funding_address"]: amount}])
+    l1.rpc.fundchannel_complete(l2.info["id"], prep["psbt"])
+    signed = l1.rpc.signpsbt(prep["psbt"])["signed_psbt"]
+    bitcoind.rpc.sendrawtransaction(l1.rpc.dev_finalizepsbt(signed)["tx"])
+
+    l1.daemon.rpcproxy.mock_rpc("gettxout", gettxout_failing(times=2))
+    with pytest.raises(RpcError, match="funding transaction has been broadcast"):
+        l1.rpc.fundchannel_cancel(l2.info["id"])
+    only_one(l1.rpc.listpeerchannels(l2.info["id"])["channels"])
 
 
 @unittest.skipIf(TEST_NETWORK != 'regtest', 'p2tr addresses not supported by elementsd')
@@ -3452,6 +3525,52 @@ def test_plugin_shutdown(node_factory):
                              'test_libplugin: failed to self-terminate in time, killing.'])
 
 
+@unittest.skipIf(VALGRIND, "Under valgrind, restarting l2 takes longer than the 30 second plugin shutdown wait")
+def test_shutdown_peer_reconnect(node_factory, bitcoind, executor):
+    """A peer can reconnect while lightningd waits for plugins to exit, and
+    make it fail the channel.  lightningd must not ask bcli to broadcast the
+    close once bcli has exited: it broadcasts it on restart."""
+    l1, l2 = node_factory.line_graph(2, opts={'may_reconnect': True,
+                                              'dev-fast-reconnect': None})
+
+    # l2 forgets the channel, so it answers l1's reestablish with an error.
+    l1.stop()
+    l2.rpc.dev_forget_channel(l1.info['id'], force=True)
+    l2.stop()
+
+    # This plugin doesn't exit when asked to, so shutdown waits up to 30
+    # seconds for it, long after bcli has exited.
+    l1.daemon.opts['plugin'] = os.path.join(os.getcwd(), "tests/plugins/test_libplugin")
+    l1.daemon.opts['dont_shutdown'] = None
+    l1.start()
+    line = l1.daemon.is_in_log(r'started\([0-9]*\).*test_libplugin')
+    plugin_pid = int(re.search(r'started\(([0-9]*)\)', line).group(1))
+    # l2 is down, so l1 keeps trying to reconnect.
+    l1.daemon.wait_for_log('Failed connected out')
+
+    stop = executor.submit(l1.stop, timeout=TIMEOUT)
+    l1.daemon.wait_for_log('plugin-bcli: Killing plugin: exited during normal operation')
+    l2.start()
+
+    # l1 reconnects, gets l2's error and fails the channel.
+    l1.daemon.wait_for_log('State changed from CHANNELD_NORMAL to AWAITING_UNILATERAL')
+    line = l1.daemon.wait_for_log('Broadcasting txid')
+    txid = re.search(r'Broadcasting txid ([0-9a-f]{64})', line).group(1)
+    # It doesn't send the close to bcli, which has exited.
+    l1.daemon.wait_for_log('Shutting down: not sending sendrawtransaction')
+
+    # Don't wait out the 30 seconds: once the plugin is gone, l1 exits
+    # cleanly.
+    os.kill(plugin_pid, signal.SIGKILL)
+    stop.result(TIMEOUT)
+    assert txid not in bitcoind.rpc.getrawmempool()
+
+    # It broadcasts the close on restart.
+    del l1.daemon.opts['dont_shutdown']
+    l1.start()
+    wait_for(lambda: txid in bitcoind.rpc.getrawmempool())
+
+
 def test_commando(node_factory, executor):
     l1, l2 = node_factory.line_graph(2, fundchannel=False,
                                      opts={'log-level': 'io'})
@@ -3821,6 +3940,14 @@ def test_autoclean_once(node_factory):
             == {'autoclean': {'paidinvoices': {'cleaned': 1, 'uncleaned': 0}}})
     expected[2]['autoclean']['paidinvoices']['cleaned'] = 1
     assert l3.rpc.autoclean_status() == expected[2]
+
+
+def test_autoclean_once_zero_age(node_factory):
+    """age is documented as non-zero: 0 would clean every entry"""
+    l1 = node_factory.get_node()
+
+    with pytest.raises(RpcError, match='age: Must be non-zero'):
+        l1.rpc.autoclean_once('failedpays', 0)
 
 
 def test_block_added_notifications(node_factory, bitcoind):
@@ -6426,3 +6553,40 @@ def test_huge_log_entry(node_factory):
 
     # Still alive, and still answering.
     assert l1.rpc.getinfo()['id'] == l1.info['id']
+
+
+def test_peer_storage_refresh_three_peers(node_factory, bitcoind):
+    """Channel changes must refresh two of three peer-storage backups."""
+    l1, l2, l3, l4 = node_factory.get_nodes(
+        4, opts={'may_reconnect': True, 'dev-no-reconnect': None})
+    storage_peers = (l2, l3, l4)
+    key = ['chanbackup', 'peers', l1.info['id']]
+
+    def stored_backup(node):
+        entries = node.rpc.listdatastore(key).get('datastore', [])
+        return entries[0]['hex'] if entries else ''
+
+    for peer in storage_peers:
+        # The receiver loads its placeholder from the datastore on start.
+        peer.rpc.datastore(key, hex='')
+        peer.restart()
+        l1.rpc.connect(peer.info['id'], 'localhost', peer.port)
+
+    wait_for(lambda: all(stored_backup(peer) for peer in storage_peers))
+    time.sleep(2.0)
+    before = [stored_backup(peer) for peer in storage_peers]
+    assert all(before)
+
+    # Open with an existing storage peer, keeping exactly three eligible
+    # backup recipients; a new destination would add a fourth.
+    l1.openchannel(l2, wait_for_announce=False)
+    assert any(ch['peer_id'] == l2.info['id']
+               for ch in l1.rpc.listpeerchannels()['channels'])
+
+    def num_changed():
+        return sum(stored_backup(p) != b
+                   for p, b in zip(storage_peers, before))
+
+    wait_for(lambda: num_changed() >= 2)
+    after = [stored_backup(peer) for peer in storage_peers]
+    assert all(after)

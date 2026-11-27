@@ -4284,6 +4284,7 @@ impl Node for Server
         request: tonic::Request<pb::AskreneinformchannelRequest>,
     ) -> Result<tonic::Response<pb::AskreneinformchannelResponse>, tonic::Status> {
         let req = request.into_inner();
+        #[allow(deprecated)]
         let req: requests::AskreneinformchannelRequest = req.try_into()?;
         debug!("Client asked for ask_rene_inform_channel");
         trace!("ask_rene_inform_channel request: {:?}", req);
@@ -4304,6 +4305,70 @@ impl Node for Server
                 Code::Internal,
                 format!(
                     "Unexpected result {:?} to method call AskReneInformChannel",
+                    r
+                )
+            )),
+        }
+
+    }
+
+    async fn ask_rene_channel_observation(
+        &self,
+        request: tonic::Request<pb::AskrenechannelobservationRequest>,
+    ) -> Result<tonic::Response<pb::AskrenechannelobservationResponse>, tonic::Status> {
+        let req = request.into_inner();
+        let req: requests::AskrenechannelobservationRequest = req.try_into()?;
+        debug!("Client asked for ask_rene_channel_observation");
+        trace!("ask_rene_channel_observation request: {:?}", req);
+        let mut rpc = ClnRpc::new(&self.rpc_path)
+            .await
+            .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
+        let result = rpc.call(Request::AskReneChannelObservation(req))
+            .await
+            .map_err(|e| Status::new(
+               Code::Unknown,
+               format!("Error calling method AskReneChannelObservation: {:?}", e)))?;
+        match result {
+            Response::AskReneChannelObservation(r) => {
+               trace!("ask_rene_channel_observation response: {:?}", r);
+               Ok(tonic::Response::new(r.into()))
+            },
+            r => Err(Status::new(
+                Code::Internal,
+                format!(
+                    "Unexpected result {:?} to method call AskReneChannelObservation",
+                    r
+                )
+            )),
+        }
+
+    }
+
+    async fn ask_rene_constrain_channel(
+        &self,
+        request: tonic::Request<pb::AskreneconstrainchannelRequest>,
+    ) -> Result<tonic::Response<pb::AskreneconstrainchannelResponse>, tonic::Status> {
+        let req = request.into_inner();
+        let req: requests::AskreneconstrainchannelRequest = req.try_into()?;
+        debug!("Client asked for ask_rene_constrain_channel");
+        trace!("ask_rene_constrain_channel request: {:?}", req);
+        let mut rpc = ClnRpc::new(&self.rpc_path)
+            .await
+            .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
+        let result = rpc.call(Request::AskReneConstrainChannel(req))
+            .await
+            .map_err(|e| Status::new(
+               Code::Unknown,
+               format!("Error calling method AskReneConstrainChannel: {:?}", e)))?;
+        match result {
+            Response::AskReneConstrainChannel(r) => {
+               trace!("ask_rene_constrain_channel response: {:?}", r);
+               Ok(tonic::Response::new(r.into()))
+            },
+            r => Err(Status::new(
+                Code::Internal,
+                format!(
+                    "Unexpected result {:?} to method call AskReneConstrainChannel",
                     r
                 )
             )),

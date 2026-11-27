@@ -282,24 +282,28 @@ int main(int argc, char *argv[])
 	PASS_MSAT(&msat, "2100000000000000sat", 2100000000000000000ULL);
 	FAIL_MSAT(&msat, "-1sat");
 
-	PASS_MSAT(&msat, "0.00000000grs", 0);
-	PASS_MSAT(&msat, "0.00000000000grs", 0);
-	PASS_MSAT(&msat, "0.00000001grs", 1000);
-	PASS_MSAT(&msat, "0.00000000001grs", 1);
-	PASS_MSAT(&msat, "1.2grs", 120000000000);
-	PASS_MSAT(&msat, "1.23grs", 123000000000);
-	PASS_MSAT(&msat, "1.234grs", 123400000000);
-	PASS_MSAT(&msat, "1.2345grs", 123450000000);
-	PASS_MSAT(&msat, "1.23456grs", 123456000000);
-	PASS_MSAT(&msat, "1.234567grs", 123456700000);
-	PASS_MSAT(&msat, "1.2345678grs", 123456780000);
-	PASS_MSAT(&msat, "1.23456789grs", 123456789000);
-	PASS_MSAT(&msat, "1.234567890grs", 123456789000);
-	PASS_MSAT(&msat, "1.2345678901grs", 123456789010);
-	PASS_MSAT(&msat, "1.23456789012grs", 123456789012);
-	FAIL_MSAT(&msat, "1.000000000000grs");
-	FAIL_MSAT(&msat, "-1.23456789grs");
-	FAIL_MSAT(&msat, "-1.23456789012grs");
+	PASS_MSAT(&msat, "0.00000000btc", 0);
+	PASS_MSAT(&msat, "0.00000000000btc", 0);
+	PASS_MSAT(&msat, "0.00000001btc", 1000);
+	PASS_MSAT(&msat, "0.00000000001btc", 1);
+	PASS_MSAT(&msat, "1.2btc", 120000000000);
+	PASS_MSAT(&msat, "1.23btc", 123000000000);
+	PASS_MSAT(&msat, "1.234btc", 123400000000);
+	PASS_MSAT(&msat, "1.2345btc", 123450000000);
+	PASS_MSAT(&msat, "1.23456btc", 123456000000);
+	PASS_MSAT(&msat, "1.234567btc", 123456700000);
+	PASS_MSAT(&msat, "1.2345678btc", 123456780000);
+	PASS_MSAT(&msat, "1.23456789btc", 123456789000);
+	PASS_MSAT(&msat, "1.234567890btc", 123456789000);
+	PASS_MSAT(&msat, "1.2345678901btc", 123456789010);
+	PASS_MSAT(&msat, "1.23456789012btc", 123456789012);
+	FAIL_MSAT(&msat, "1.000000000000btc");
+	FAIL_MSAT(&msat, "-1.23456789btc");
+	FAIL_MSAT(&msat, "-1.23456789012btc");
+	FAIL_MSAT(&msat, "100satoshis");
+	FAIL_MSAT(&msat, "100sats");
+	FAIL_MSAT(&msat, "100msats");
+	FAIL_MSAT(&msat, "100btcfoo");
 
 	/* Overflowingly big. */
 	FAIL_MSAT(&msat, "105000000000000000000000000.00000000");
@@ -330,6 +334,19 @@ int main(int argc, char *argv[])
 	FAIL_SAT(&sat, "100msat");
 	FAIL_SAT(&sat, "2000000000000000999msat");
 	FAIL_SAT(&sat, "-1000msat");
+	FAIL_SAT(&sat, "01msat");
+	FAIL_SAT(&sat, "0500msat");
+	FAIL_SAT(&sat, "0999msat");
+	FAIL_SAT(&sat, "001msat");
+	PASS_SAT(&sat, "000msat", 0);
+	PASS_SAT(&sat, "00msat", 0);
+	PASS_SAT(&sat, "05000msat", 5);
+	FAIL_SAT(&sat, "100satoshis");
+	FAIL_SAT(&sat, "100sats");
+	FAIL_SAT(&sat, "100msats");
+	FAIL_SAT(&sat, "100btcfoo");
+	assert(parse_amount_sat(&sat, "100sat\0", 7) && sat.satoshis == 100);
+	assert(parse_amount_msat(&msat, "100msat\0", 8) && msat.millisatoshis == 100);
 
 	PASS_SAT(&sat, "0.00000000grs", 0);
 	FAIL_SAT(&sat, "0.00000000000grs");

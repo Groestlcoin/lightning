@@ -1,9 +1,29 @@
 {
     "grpc-enum-map": {
+        "Askrene-channel-observationObservationsResult": {
+            "accepted": 1,
+            "failed": 0,
+            "succeeded": 2
+        },
+        "Askrene-channel-observationResult": {
+            "accepted": 1,
+            "failed": 0,
+            "succeeded": 2
+        },
+        "Askrene-create-layerLayersObservationsResult": {
+            "accepted": 1,
+            "failed": 0,
+            "succeeded": 2
+        },
         "Askrene-inform-channelInform": {
             "constrained": 0,
             "succeeded": 2,
             "unconstrained": 1
+        },
+        "Askrene-listlayersLayersObservationsResult": {
+            "accepted": 1,
+            "failed": 0,
+            "succeeded": 2
         },
         "Bkpr-dumpincomecsvCsvFormat": {
             "cointracker": 0,
@@ -782,6 +802,38 @@
         "Askrene-bias-nodeResponse": {
             "Askrene-Bias-Node.node_biases[]": 1
         },
+        "Askrene-channel-observationObservations": {
+            "AskRene-Channel-Observation.observations[].amount_msat": 1,
+            "AskRene-Channel-Observation.observations[].layer": 2,
+            "AskRene-Channel-Observation.observations[].result": 3,
+            "AskRene-Channel-Observation.observations[].short_channel_id_dir": 4,
+            "AskRene-Channel-Observation.observations[].timestamp": 5
+        },
+        "Askrene-channel-observationRequest": {
+            "AskRene-Channel-Observation.amount_msat": 1,
+            "AskRene-Channel-Observation.layer": 2,
+            "AskRene-Channel-Observation.result": 3,
+            "AskRene-Channel-Observation.short_channel_id_dir": 4
+        },
+        "Askrene-channel-observationResponse": {
+            "AskRene-Channel-Observation.observations[]": 1
+        },
+        "Askrene-constrain-channelConstraints": {
+            "AskRene-Constrain-Channel.constraints[].layer": 1,
+            "AskRene-Constrain-Channel.constraints[].maximum_msat": 2,
+            "AskRene-Constrain-Channel.constraints[].minimum_msat": 3,
+            "AskRene-Constrain-Channel.constraints[].short_channel_id_dir": 4,
+            "AskRene-Constrain-Channel.constraints[].timestamp": 5
+        },
+        "Askrene-constrain-channelRequest": {
+            "AskRene-Constrain-Channel.amount_msat": 1,
+            "AskRene-Constrain-Channel.layer": 2,
+            "AskRene-Constrain-Channel.short_channel_id_dir": 3,
+            "AskRene-Constrain-Channel.upper": 4
+        },
+        "Askrene-constrain-channelResponse": {
+            "AskRene-Constrain-Channel.constraints[]": 1
+        },
         "Askrene-create-channelRequest": {
             "AskRene-Create-Channel.base_fee": 8,
             "AskRene-Create-Channel.capacity_msat": 5,
@@ -804,6 +856,7 @@
             "AskRene-Create-Layer.layers[].impressions[]": 10,
             "AskRene-Create-Layer.layers[].layer": 1,
             "AskRene-Create-Layer.layers[].node_biases[]": 9,
+            "AskRene-Create-Layer.layers[].observations[]": 11,
             "AskRene-Create-Layer.layers[].persistent": 2
         },
         "Askrene-create-layerLayersBiases": {
@@ -842,6 +895,12 @@
             "AskRene-Create-Layer.layers[].node_biases[].node": 1,
             "AskRene-Create-Layer.layers[].node_biases[].out_bias": 3,
             "AskRene-Create-Layer.layers[].node_biases[].timestamp": 5
+        },
+        "Askrene-create-layerLayersObservations": {
+            "AskRene-Create-Layer.layers[].observations[].amount_msat": 1,
+            "AskRene-Create-Layer.layers[].observations[].result": 2,
+            "AskRene-Create-Layer.layers[].observations[].short_channel_id_dir": 3,
+            "AskRene-Create-Layer.layers[].observations[].timestamp": 4
         },
         "Askrene-create-layerRequest": {
             "AskRene-Create-Layer.layer": 1,
@@ -899,6 +958,7 @@
             "AskRene-ListLayers.layers[].impressions[]": 10,
             "AskRene-ListLayers.layers[].layer": 1,
             "AskRene-ListLayers.layers[].node_biases[]": 9,
+            "AskRene-ListLayers.layers[].observations[]": 11,
             "AskRene-ListLayers.layers[].persistent": 5
         },
         "Askrene-listlayersLayersBiases": {
@@ -946,6 +1006,12 @@
             "AskRene-ListLayers.layers[].node_biases[].node": 1,
             "AskRene-ListLayers.layers[].node_biases[].out_bias": 3,
             "AskRene-ListLayers.layers[].node_biases[].timestamp": 5
+        },
+        "Askrene-listlayersLayersObservations": {
+            "AskRene-ListLayers.layers[].observations[].amount_msat": 1,
+            "AskRene-ListLayers.layers[].observations[].result": 2,
+            "AskRene-ListLayers.layers[].observations[].short_channel_id_dir": 3,
+            "AskRene-ListLayers.layers[].observations[].timestamp": 4
         },
         "Askrene-listlayersRequest": {
             "AskRene-ListLayers.layer": 1
@@ -4719,6 +4785,7 @@
             "Xpay.localinvreqid": 10,
             "Xpay.maxdelay": 7,
             "Xpay.maxfee": 3,
+            "Xpay.maxparts": 12,
             "Xpay.partial_msat": 6,
             "Xpay.payer_note": 8,
             "Xpay.retry_for": 5
@@ -4880,6 +4947,38 @@
         "AskrenebiasnodeResponse": {
             "1": "repeated message"
         },
+        "AskrenechannelobservationObservations": {
+            "1": "plain Amount",
+            "2": "plain string",
+            "3": "plain enum",
+            "4": "plain string",
+            "5": "plain uint64"
+        },
+        "AskrenechannelobservationRequest": {
+            "1": "plain Amount",
+            "2": "plain string",
+            "3": "plain enum",
+            "4": "plain string"
+        },
+        "AskrenechannelobservationResponse": {
+            "1": "repeated message"
+        },
+        "AskreneconstrainchannelConstraints": {
+            "1": "plain string",
+            "2": "optional Amount",
+            "3": "optional Amount",
+            "4": "plain string",
+            "5": "plain uint64"
+        },
+        "AskreneconstrainchannelRequest": {
+            "1": "plain Amount",
+            "2": "plain string",
+            "3": "plain string",
+            "4": "optional bool"
+        },
+        "AskreneconstrainchannelResponse": {
+            "1": "repeated message"
+        },
         "AskrenecreatechannelRequest": {
             "1": "plain string",
             "2": "plain bytes",
@@ -4891,6 +4990,7 @@
         "AskrenecreatelayerLayers": {
             "1": "plain string",
             "10": "repeated message",
+            "11": "repeated message",
             "2": "plain bool",
             "3": "repeated bytes",
             "4": "repeated string",
@@ -4937,6 +5037,12 @@
             "4": "optional string",
             "5": "plain uint64"
         },
+        "AskrenecreatelayerLayersObservations": {
+            "1": "plain Amount",
+            "2": "plain enum",
+            "3": "plain string",
+            "4": "plain uint64"
+        },
         "AskrenecreatelayerRequest": {
             "1": "plain string",
             "2": "optional bool"
@@ -4975,6 +5081,7 @@
         "AskrenelistlayersLayers": {
             "1": "plain string",
             "10": "repeated message",
+            "11": "repeated message",
             "2": "repeated bytes",
             "3": "repeated message",
             "4": "repeated message",
@@ -5022,6 +5129,12 @@
             "3": "plain sint64",
             "4": "optional string",
             "5": "plain uint64"
+        },
+        "AskrenelistlayersLayersObservations": {
+            "1": "plain Amount",
+            "2": "plain enum",
+            "3": "plain string",
+            "4": "plain uint64"
         },
         "AskrenelistlayersRequest": {
             "1": "optional string"
@@ -8547,6 +8660,7 @@
             "1": "plain string",
             "10": "optional bytes",
             "11": "optional bool",
+            "12": "optional uint32",
             "2": "optional Amount",
             "3": "optional Amount",
             "4": "repeated string",
@@ -8667,6 +8781,94 @@
         },
         "AskRene-Bias-Channel.short_channel_id_dir": {
             "added": "v24.11",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.amount_msat": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.layer": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.observations[]": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.observations[].amount_msat": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.observations[].layer": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.observations[].result": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.observations[].short_channel_id_dir": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.observations[].timestamp": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.result": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Channel-Observation.short_channel_id_dir": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.amount_msat": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.constraints[]": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.constraints[].layer": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.constraints[].maximum_msat": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.constraints[].minimum_msat": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.constraints[].short_channel_id_dir": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.constraints[].timestamp": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.layer": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.short_channel_id_dir": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Constrain-Channel.upper": {
+            "added": "v26.12",
             "deprecated": null
         },
         "AskRene-Create-Channel": {
@@ -8861,6 +9063,26 @@
             "added": "v25.12",
             "deprecated": null
         },
+        "AskRene-Create-Layer.layers[].observations[]": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Create-Layer.layers[].observations[].amount_msat": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Create-Layer.layers[].observations[].result": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Create-Layer.layers[].observations[].short_channel_id_dir": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-Create-Layer.layers[].observations[].timestamp": {
+            "added": "v26.12",
+            "deprecated": null
+        },
         "AskRene-Create-Layer.layers[].persistent": {
             "added": "v24.11",
             "deprecated": null
@@ -8883,11 +9105,11 @@
         },
         "AskRene-Inform-Channel": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.amount_msat": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.constraint": {
             "added": "v24.11",
@@ -8915,27 +9137,27 @@
         },
         "AskRene-Inform-Channel.constraints[]": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.constraints[].layer": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.constraints[].maximum_msat": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.constraints[].minimum_msat": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.constraints[].short_channel_id_dir": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.constraints[].timestamp": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.direction": {
             "added": "v24.11",
@@ -8943,31 +9165,31 @@
         },
         "AskRene-Inform-Channel.impressions[]": {
             "added": "v26.12",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.impressions[].amount_msat": {
             "added": "v26.12",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.impressions[].layer": {
             "added": "v26.12",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.impressions[].short_channel_id_dir": {
             "added": "v26.12",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.impressions[].timestamp": {
             "added": "v26.12",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.inform": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.layer": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-Inform-Channel.maximum_msat": {
             "added": "v24.11",
@@ -8983,7 +9205,7 @@
         },
         "AskRene-Inform-Channel.short_channel_id_dir": {
             "added": "v24.11",
-            "deprecated": null
+            "deprecated": "v26.12"
         },
         "AskRene-ListLayers": {
             "added": "v24.11",
@@ -9167,6 +9389,26 @@
         },
         "AskRene-ListLayers.layers[].node_biases[].timestamp": {
             "added": "v25.12",
+            "deprecated": null
+        },
+        "AskRene-ListLayers.layers[].observations[]": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-ListLayers.layers[].observations[].amount_msat": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-ListLayers.layers[].observations[].result": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-ListLayers.layers[].observations[].short_channel_id_dir": {
+            "added": "v26.12",
+            "deprecated": null
+        },
+        "AskRene-ListLayers.layers[].observations[].timestamp": {
+            "added": "v26.12",
             "deprecated": null
         },
         "AskRene-ListLayers.layers[].persistent": {
@@ -19295,6 +19537,10 @@
         },
         "Xpay.maxfee": {
             "added": "v24.11",
+            "deprecated": null
+        },
+        "Xpay.maxparts": {
+            "added": "v26.12",
             "deprecated": null
         },
         "Xpay.partial_msat": {

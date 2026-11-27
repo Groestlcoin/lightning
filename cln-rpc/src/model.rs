@@ -183,6 +183,10 @@ pub enum Request {
 	AskReneDisableNode(requests::AskrenedisablenodeRequest),
 	#[serde(rename = "askrene-inform-channel")]
 	AskReneInformChannel(requests::AskreneinformchannelRequest),
+	#[serde(rename = "askrene-channel-observation")]
+	AskReneChannelObservation(requests::AskrenechannelobservationRequest),
+	#[serde(rename = "askrene-constrain-channel")]
+	AskReneConstrainChannel(requests::AskreneconstrainchannelRequest),
 	#[serde(rename = "askrene-create-channel")]
 	AskReneCreateChannel(requests::AskrenecreatechannelRequest),
 	#[serde(rename = "askrene-update-channel")]
@@ -381,6 +385,10 @@ pub enum Response {
 	AskReneDisableNode(responses::AskrenedisablenodeResponse),
 	#[serde(rename = "askrene-inform-channel")]
 	AskReneInformChannel(responses::AskreneinformchannelResponse),
+	#[serde(rename = "askrene-channel-observation")]
+	AskReneChannelObservation(responses::AskrenechannelobservationResponse),
+	#[serde(rename = "askrene-constrain-channel")]
+	AskReneConstrainChannel(responses::AskreneconstrainchannelResponse),
 	#[serde(rename = "askrene-create-channel")]
 	AskReneCreateChannel(responses::AskrenecreatechannelResponse),
 	#[serde(rename = "askrene-update-channel")]
@@ -4744,6 +4752,7 @@ pub mod requests {
 	    }
 	}
 	/// ['Whether this payment passed (implying capacity of at least that amount), failed (implying maximum capacity of one msat less), or succeeded (implying capacity has been reduced in this direction)', 'If `succeeded`, then an `impression` is created and returned, otherwise a `constraint` is created and returned.']
+	#[deprecated]
 	#[derive(Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 	#[allow(non_camel_case_types)]
 	pub enum AskreneinformchannelInform {
@@ -4777,13 +4786,17 @@ pub mod requests {
 	    }
 	}
 
+	#[deprecated = "deprecated since CLN v26.12"]
 	#[derive(Clone, Debug, Deserialize, Serialize)]
 	pub struct AskreneinformchannelRequest {
+	    #[deprecated]
+	    pub amount_msat: Amount,
+	    #[deprecated]
+	    pub layer: String,
+	    #[deprecated]
+	    pub short_channel_id_dir: ShortChannelIdDir,
 	    // Path `AskRene-Inform-Channel.inform`
 	    pub inform: AskreneinformchannelInform,
-	    pub amount_msat: Amount,
-	    pub layer: String,
-	    pub short_channel_id_dir: ShortChannelIdDir,
 	}
 
 	impl From<AskreneinformchannelRequest> for Request {
@@ -4801,6 +4814,92 @@ pub mod requests {
 
 	    fn method(&self) -> &str {
 	        "askrene-inform-channel"
+	    }
+	}
+	/// ['Whether this payment failed (implying that the available liquidity is below this amount), was accepted (implying that the channel has enough liquidity to forward this amount but the funds did not move) or succeeded (implying that the liquidity has been reduced in this direction)']
+	#[derive(Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+	#[allow(non_camel_case_types)]
+	pub enum AskrenechannelobservationResult {
+	    #[serde(rename = "failed")]
+	    FAILED = 0,
+	    #[serde(rename = "accepted")]
+	    ACCEPTED = 1,
+	    #[serde(rename = "succeeded")]
+	    SUCCEEDED = 2,
+	}
+
+	impl TryFrom<i32> for AskrenechannelobservationResult {
+	    type Error = anyhow::Error;
+	    fn try_from(c: i32) -> Result<AskrenechannelobservationResult, anyhow::Error> {
+	        match c {
+	    0 => Ok(AskrenechannelobservationResult::FAILED),
+	    1 => Ok(AskrenechannelobservationResult::ACCEPTED),
+	    2 => Ok(AskrenechannelobservationResult::SUCCEEDED),
+	            o => Err(anyhow::anyhow!("Unknown variant {} for enum AskrenechannelobservationResult", o)),
+	        }
+	    }
+	}
+
+	impl ToString for AskrenechannelobservationResult {
+	    fn to_string(&self) -> String {
+	        match self {
+	            AskrenechannelobservationResult::FAILED => "FAILED",
+	            AskrenechannelobservationResult::ACCEPTED => "ACCEPTED",
+	            AskrenechannelobservationResult::SUCCEEDED => "SUCCEEDED",
+	        }.to_string()
+	    }
+	}
+
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskrenechannelobservationRequest {
+	    // Path `AskRene-Channel-Observation.result`
+	    pub result: AskrenechannelobservationResult,
+	    pub amount_msat: Amount,
+	    pub layer: String,
+	    pub short_channel_id_dir: ShortChannelIdDir,
+	}
+
+	impl From<AskrenechannelobservationRequest> for Request {
+	    fn from(r: AskrenechannelobservationRequest) -> Self {
+	        Request::AskReneChannelObservation(r)
+	    }
+	}
+
+	impl IntoRequest for AskrenechannelobservationRequest {
+	    type Response = super::responses::AskrenechannelobservationResponse;
+	}
+
+	impl TypedRequest for AskrenechannelobservationRequest {
+	    type Response = super::responses::AskrenechannelobservationResponse;
+
+	    fn method(&self) -> &str {
+	        "askrene-channel-observation"
+	    }
+	}
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskreneconstrainchannelRequest {
+	    #[serde(skip_serializing_if = "Option::is_none")]
+	    pub upper: Option<bool>,
+	    pub amount_msat: Amount,
+	    pub layer: String,
+	    pub short_channel_id_dir: ShortChannelIdDir,
+	}
+
+	impl From<AskreneconstrainchannelRequest> for Request {
+	    fn from(r: AskreneconstrainchannelRequest) -> Self {
+	        Request::AskReneConstrainChannel(r)
+	    }
+	}
+
+	impl IntoRequest for AskreneconstrainchannelRequest {
+	    type Response = super::responses::AskreneconstrainchannelResponse;
+	}
+
+	impl TypedRequest for AskreneconstrainchannelRequest {
+	    type Response = super::responses::AskreneconstrainchannelResponse;
+
+	    fn method(&self) -> &str {
+	        "askrene-constrain-channel"
 	    }
 	}
 	#[derive(Clone, Debug, Deserialize, Serialize)]
@@ -5016,6 +5115,8 @@ pub mod requests {
 	    pub maxdelay: Option<u32>,
 	    #[serde(skip_serializing_if = "Option::is_none")]
 	    pub maxfee: Option<Amount>,
+	    #[serde(skip_serializing_if = "Option::is_none")]
+	    pub maxparts: Option<u32>,
 	    #[serde(skip_serializing_if = "Option::is_none")]
 	    pub partial_msat: Option<Amount>,
 	    #[serde(skip_serializing_if = "Option::is_none")]
@@ -10768,10 +10869,11 @@ pub mod responses {
 
 	#[derive(Clone, Debug, Deserialize, Serialize)]
 	pub struct WaitNetworkevents {
-	    #[serde(skip_serializing_if = "Option::is_none")]
-	    pub created_index: Option<u64>,
+	    #[serde(rename = "type")]
 	    #[serde(skip_serializing_if = "Option::is_none")]
 	    pub item_type: Option<WaitNetworkeventsType>,
+	    #[serde(skip_serializing_if = "Option::is_none")]
+	    pub created_index: Option<u64>,
 	    #[serde(skip_serializing_if = "Option::is_none")]
 	    pub peer_id: Option<PublicKey>,
 	}
@@ -12450,6 +12552,49 @@ pub mod responses {
 	    pub timestamp: u64,
 	}
 
+	/// ['The result of the observation.']
+	#[derive(Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+	#[allow(non_camel_case_types)]
+	pub enum AskrenelistlayersLayersObservationsResult {
+	    #[serde(rename = "failed")]
+	    FAILED = 0,
+	    #[serde(rename = "accepted")]
+	    ACCEPTED = 1,
+	    #[serde(rename = "succeeded")]
+	    SUCCEEDED = 2,
+	}
+
+	impl TryFrom<i32> for AskrenelistlayersLayersObservationsResult {
+	    type Error = anyhow::Error;
+	    fn try_from(c: i32) -> Result<AskrenelistlayersLayersObservationsResult, anyhow::Error> {
+	        match c {
+	    0 => Ok(AskrenelistlayersLayersObservationsResult::FAILED),
+	    1 => Ok(AskrenelistlayersLayersObservationsResult::ACCEPTED),
+	    2 => Ok(AskrenelistlayersLayersObservationsResult::SUCCEEDED),
+	            o => Err(anyhow::anyhow!("Unknown variant {} for enum AskrenelistlayersLayersObservationsResult", o)),
+	        }
+	    }
+	}
+
+	impl ToString for AskrenelistlayersLayersObservationsResult {
+	    fn to_string(&self) -> String {
+	        match self {
+	            AskrenelistlayersLayersObservationsResult::FAILED => "FAILED",
+	            AskrenelistlayersLayersObservationsResult::ACCEPTED => "ACCEPTED",
+	            AskrenelistlayersLayersObservationsResult::SUCCEEDED => "SUCCEEDED",
+	        }.to_string()
+	    }
+	}
+
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskrenelistlayersLayersObservations {
+	    // Path `AskRene-ListLayers.layers[].observations[].result`
+	    pub result: AskrenelistlayersLayersObservationsResult,
+	    pub amount_msat: Amount,
+	    pub short_channel_id_dir: ShortChannelIdDir,
+	    pub timestamp: u64,
+	}
+
 	#[derive(Clone, Debug, Deserialize, Serialize)]
 	pub struct AskrenelistlayersLayersBiases {
 	    #[serde(skip_serializing_if = "Option::is_none")]
@@ -12511,6 +12656,8 @@ pub mod responses {
 	    pub disabled_channels: Option<Vec<ShortChannelIdDir>>,
 	    #[serde(skip_serializing_if = "crate::is_none_or_empty")]
 	    pub impressions: Option<Vec<AskrenelistlayersLayersImpressions>>,
+	    #[serde(skip_serializing_if = "crate::is_none_or_empty")]
+	    pub observations: Option<Vec<AskrenelistlayersLayersObservations>>,
 	    pub biases: Vec<AskrenelistlayersLayersBiases>,
 	    pub channel_updates: Vec<AskrenelistlayersLayersChannelUpdates>,
 	    pub constraints: Vec<AskrenelistlayersLayersConstraints>,
@@ -12539,6 +12686,49 @@ pub mod responses {
 
 	#[derive(Clone, Debug, Deserialize, Serialize)]
 	pub struct AskrenecreatelayerLayersImpressions {
+	    pub amount_msat: Amount,
+	    pub short_channel_id_dir: ShortChannelIdDir,
+	    pub timestamp: u64,
+	}
+
+	/// ['The result of the observation.']
+	#[derive(Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+	#[allow(non_camel_case_types)]
+	pub enum AskrenecreatelayerLayersObservationsResult {
+	    #[serde(rename = "failed")]
+	    FAILED = 0,
+	    #[serde(rename = "accepted")]
+	    ACCEPTED = 1,
+	    #[serde(rename = "succeeded")]
+	    SUCCEEDED = 2,
+	}
+
+	impl TryFrom<i32> for AskrenecreatelayerLayersObservationsResult {
+	    type Error = anyhow::Error;
+	    fn try_from(c: i32) -> Result<AskrenecreatelayerLayersObservationsResult, anyhow::Error> {
+	        match c {
+	    0 => Ok(AskrenecreatelayerLayersObservationsResult::FAILED),
+	    1 => Ok(AskrenecreatelayerLayersObservationsResult::ACCEPTED),
+	    2 => Ok(AskrenecreatelayerLayersObservationsResult::SUCCEEDED),
+	            o => Err(anyhow::anyhow!("Unknown variant {} for enum AskrenecreatelayerLayersObservationsResult", o)),
+	        }
+	    }
+	}
+
+	impl ToString for AskrenecreatelayerLayersObservationsResult {
+	    fn to_string(&self) -> String {
+	        match self {
+	            AskrenecreatelayerLayersObservationsResult::FAILED => "FAILED",
+	            AskrenecreatelayerLayersObservationsResult::ACCEPTED => "ACCEPTED",
+	            AskrenecreatelayerLayersObservationsResult::SUCCEEDED => "SUCCEEDED",
+	        }.to_string()
+	    }
+	}
+
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskrenecreatelayerLayersObservations {
+	    // Path `AskRene-Create-Layer.layers[].observations[].result`
+	    pub result: AskrenecreatelayerLayersObservationsResult,
 	    pub amount_msat: Amount,
 	    pub short_channel_id_dir: ShortChannelIdDir,
 	    pub timestamp: u64,
@@ -12601,6 +12791,8 @@ pub mod responses {
 	    pub disabled_channels: Option<Vec<ShortChannelIdDir>>,
 	    #[serde(skip_serializing_if = "crate::is_none_or_empty")]
 	    pub impressions: Option<Vec<AskrenecreatelayerLayersImpressions>>,
+	    #[serde(skip_serializing_if = "crate::is_none_or_empty")]
+	    pub observations: Option<Vec<AskrenecreatelayerLayersObservations>>,
 	    pub biases: Vec<AskrenecreatelayerLayersBiases>,
 	    pub channel_updates: Vec<AskrenecreatelayerLayersChannelUpdates>,
 	    pub constraints: Vec<AskrenecreatelayerLayersConstraints>,
@@ -12749,8 +12941,95 @@ pub mod responses {
 	    }
 	}
 
+	#[deprecated = "deprecated since CLN v26.12"]
 	#[derive(Clone, Debug, Deserialize, Serialize)]
 	pub struct AskreneinformchannelImpressions {
+	    #[deprecated]
+	    pub amount_msat: Amount,
+	    #[deprecated]
+	    pub layer: String,
+	    #[deprecated]
+	    pub short_channel_id_dir: ShortChannelIdDir,
+	    #[deprecated]
+	    pub timestamp: u64,
+	}
+
+	#[deprecated = "deprecated since CLN v26.12"]
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskreneinformchannelConstraints {
+	    #[deprecated]
+	    #[serde(skip_serializing_if = "Option::is_none")]
+	    pub maximum_msat: Option<Amount>,
+	    #[deprecated]
+	    #[serde(skip_serializing_if = "Option::is_none")]
+	    pub minimum_msat: Option<Amount>,
+	    #[deprecated]
+	    pub layer: String,
+	    #[deprecated]
+	    pub short_channel_id_dir: ShortChannelIdDir,
+	    #[deprecated]
+	    pub timestamp: u64,
+	}
+
+	#[deprecated = "deprecated since CLN v26.12"]
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskreneinformchannelResponse {
+	    #[deprecated]
+	    #[serde(skip_serializing_if = "crate::is_none_or_empty")]
+	    pub impressions: Option<Vec<AskreneinformchannelImpressions>>,
+	    #[deprecated]
+	    pub constraints: Vec<AskreneinformchannelConstraints>,
+	}
+
+	impl TryFrom<Response> for AskreneinformchannelResponse {
+	    type Error = super::TryFromResponseError;
+
+	    fn try_from(response: Response) -> Result<Self, Self::Error> {
+	        match response {
+	            Response::AskReneInformChannel(response) => Ok(response),
+	            _ => Err(TryFromResponseError)
+	        }
+	    }
+	}
+
+	/// ['The result of the observation.']
+	#[derive(Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+	#[allow(non_camel_case_types)]
+	pub enum AskrenechannelobservationObservationsResult {
+	    #[serde(rename = "failed")]
+	    FAILED = 0,
+	    #[serde(rename = "accepted")]
+	    ACCEPTED = 1,
+	    #[serde(rename = "succeeded")]
+	    SUCCEEDED = 2,
+	}
+
+	impl TryFrom<i32> for AskrenechannelobservationObservationsResult {
+	    type Error = anyhow::Error;
+	    fn try_from(c: i32) -> Result<AskrenechannelobservationObservationsResult, anyhow::Error> {
+	        match c {
+	    0 => Ok(AskrenechannelobservationObservationsResult::FAILED),
+	    1 => Ok(AskrenechannelobservationObservationsResult::ACCEPTED),
+	    2 => Ok(AskrenechannelobservationObservationsResult::SUCCEEDED),
+	            o => Err(anyhow::anyhow!("Unknown variant {} for enum AskrenechannelobservationObservationsResult", o)),
+	        }
+	    }
+	}
+
+	impl ToString for AskrenechannelobservationObservationsResult {
+	    fn to_string(&self) -> String {
+	        match self {
+	            AskrenechannelobservationObservationsResult::FAILED => "FAILED",
+	            AskrenechannelobservationObservationsResult::ACCEPTED => "ACCEPTED",
+	            AskrenechannelobservationObservationsResult::SUCCEEDED => "SUCCEEDED",
+	        }.to_string()
+	    }
+	}
+
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskrenechannelobservationObservations {
+	    // Path `AskRene-Channel-Observation.observations[].result`
+	    pub result: AskrenechannelobservationObservationsResult,
 	    pub amount_msat: Amount,
 	    pub layer: String,
 	    pub short_channel_id_dir: ShortChannelIdDir,
@@ -12758,7 +13037,23 @@ pub mod responses {
 	}
 
 	#[derive(Clone, Debug, Deserialize, Serialize)]
-	pub struct AskreneinformchannelConstraints {
+	pub struct AskrenechannelobservationResponse {
+	    pub observations: Vec<AskrenechannelobservationObservations>,
+	}
+
+	impl TryFrom<Response> for AskrenechannelobservationResponse {
+	    type Error = super::TryFromResponseError;
+
+	    fn try_from(response: Response) -> Result<Self, Self::Error> {
+	        match response {
+	            Response::AskReneChannelObservation(response) => Ok(response),
+	            _ => Err(TryFromResponseError)
+	        }
+	    }
+	}
+
+	#[derive(Clone, Debug, Deserialize, Serialize)]
+	pub struct AskreneconstrainchannelConstraints {
 	    #[serde(skip_serializing_if = "Option::is_none")]
 	    pub maximum_msat: Option<Amount>,
 	    #[serde(skip_serializing_if = "Option::is_none")]
@@ -12769,18 +13064,16 @@ pub mod responses {
 	}
 
 	#[derive(Clone, Debug, Deserialize, Serialize)]
-	pub struct AskreneinformchannelResponse {
-	    #[serde(skip_serializing_if = "crate::is_none_or_empty")]
-	    pub impressions: Option<Vec<AskreneinformchannelImpressions>>,
-	    pub constraints: Vec<AskreneinformchannelConstraints>,
+	pub struct AskreneconstrainchannelResponse {
+	    pub constraints: Vec<AskreneconstrainchannelConstraints>,
 	}
 
-	impl TryFrom<Response> for AskreneinformchannelResponse {
+	impl TryFrom<Response> for AskreneconstrainchannelResponse {
 	    type Error = super::TryFromResponseError;
 
 	    fn try_from(response: Response) -> Result<Self, Self::Error> {
 	        match response {
-	            Response::AskReneInformChannel(response) => Ok(response),
+	            Response::AskReneConstrainChannel(response) => Ok(response),
 	            _ => Err(TryFromResponseError)
 	        }
 	    }

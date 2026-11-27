@@ -4450,6 +4450,18 @@ impl From<responses::AskrenelistlayersLayersNodeBiases> for pb::Askrenelistlayer
 }
 
 #[allow(unused_variables)]
+impl From<responses::AskrenelistlayersLayersObservations> for pb::AskrenelistlayersLayersObservations {
+    fn from(c: responses::AskrenelistlayersLayersObservations) -> Self {
+        Self {
+            amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
+            result: c.result as i32,
+            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+            timestamp: c.timestamp, // Rule #2 for type u64
+        }
+    }
+}
+
+#[allow(unused_variables)]
 impl From<responses::AskrenelistlayersLayers> for pb::AskrenelistlayersLayers {
     fn from(c: responses::AskrenelistlayersLayers) -> Self {
         Self {
@@ -4470,6 +4482,8 @@ impl From<responses::AskrenelistlayersLayers> for pb::AskrenelistlayersLayers {
             layer: c.layer, // Rule #2 for type string
             // Field: AskRene-ListLayers.layers[].node_biases[]
             node_biases: c.node_biases.into_iter().map(|i| i.into()).collect(), // Rule #3 for type AskrenelistlayersLayersNodeBiases
+            // Field: AskRene-ListLayers.layers[].observations[]
+            observations: c.observations.map(|arr| arr.into_iter().map(|i| i.into()).collect()).unwrap_or(vec![]), // Rule #3
             persistent: c.persistent, // Rule #2 for type boolean
         }
     }
@@ -4559,6 +4573,18 @@ impl From<responses::AskrenecreatelayerLayersNodeBiases> for pb::Askrenecreatela
 }
 
 #[allow(unused_variables)]
+impl From<responses::AskrenecreatelayerLayersObservations> for pb::AskrenecreatelayerLayersObservations {
+    fn from(c: responses::AskrenecreatelayerLayersObservations) -> Self {
+        Self {
+            amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
+            result: c.result as i32,
+            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+            timestamp: c.timestamp, // Rule #2 for type u64
+        }
+    }
+}
+
+#[allow(unused_variables)]
 impl From<responses::AskrenecreatelayerLayers> for pb::AskrenecreatelayerLayers {
     fn from(c: responses::AskrenecreatelayerLayers) -> Self {
         Self {
@@ -4579,6 +4605,8 @@ impl From<responses::AskrenecreatelayerLayers> for pb::AskrenecreatelayerLayers 
             layer: c.layer, // Rule #2 for type string
             // Field: AskRene-Create-Layer.layers[].node_biases[]
             node_biases: c.node_biases.into_iter().map(|i| i.into()).collect(), // Rule #3 for type AskrenecreatelayerLayersNodeBiases
+            // Field: AskRene-Create-Layer.layers[].observations[]
+            observations: c.observations.map(|arr| arr.into_iter().map(|i| i.into()).collect()).unwrap_or(vec![]), // Rule #3
             persistent: c.persistent, // Rule #2 for type boolean
         }
     }
@@ -4681,9 +4709,78 @@ impl From<responses::AskrenedisablenodeResponse> for pb::AskrenedisablenodeRespo
     }
 }
 
-#[allow(unused_variables)]
+#[allow(unused_variables,deprecated)]
 impl From<responses::AskreneinformchannelConstraints> for pb::AskreneinformchannelConstraints {
     fn from(c: responses::AskreneinformchannelConstraints) -> Self {
+        Self {
+            #[allow(deprecated)]
+            layer: c.layer, // Rule #2 for type string
+            #[allow(deprecated)]
+            maximum_msat: c.maximum_msat.map(|f| f.into()), // Rule #2 for type msat?
+            #[allow(deprecated)]
+            minimum_msat: c.minimum_msat.map(|f| f.into()), // Rule #2 for type msat?
+            #[allow(deprecated)]
+            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+            #[allow(deprecated)]
+            timestamp: c.timestamp, // Rule #2 for type u64
+        }
+    }
+}
+
+#[allow(unused_variables,deprecated)]
+impl From<responses::AskreneinformchannelImpressions> for pb::AskreneinformchannelImpressions {
+    fn from(c: responses::AskreneinformchannelImpressions) -> Self {
+        Self {
+            #[allow(deprecated)]
+            amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
+            #[allow(deprecated)]
+            layer: c.layer, // Rule #2 for type string
+            #[allow(deprecated)]
+            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+            #[allow(deprecated)]
+            timestamp: c.timestamp, // Rule #2 for type u64
+        }
+    }
+}
+
+#[allow(unused_variables,deprecated)]
+impl From<responses::AskreneinformchannelResponse> for pb::AskreneinformchannelResponse {
+    fn from(c: responses::AskreneinformchannelResponse) -> Self {
+        Self {
+            // Field: AskRene-Inform-Channel.constraints[]
+            constraints: c.constraints.into_iter().map(|i| i.into()).collect(), // Rule #3 for type AskreneinformchannelConstraints
+            // Field: AskRene-Inform-Channel.impressions[]
+            impressions: c.impressions.map(|arr| arr.into_iter().map(|i| i.into()).collect()).unwrap_or(vec![]), // Rule #3
+        }
+    }
+}
+
+#[allow(unused_variables)]
+impl From<responses::AskrenechannelobservationObservations> for pb::AskrenechannelobservationObservations {
+    fn from(c: responses::AskrenechannelobservationObservations) -> Self {
+        Self {
+            amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
+            layer: c.layer, // Rule #2 for type string
+            result: c.result as i32,
+            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+            timestamp: c.timestamp, // Rule #2 for type u64
+        }
+    }
+}
+
+#[allow(unused_variables)]
+impl From<responses::AskrenechannelobservationResponse> for pb::AskrenechannelobservationResponse {
+    fn from(c: responses::AskrenechannelobservationResponse) -> Self {
+        Self {
+            // Field: AskRene-Channel-Observation.observations[]
+            observations: c.observations.into_iter().map(|i| i.into()).collect(), // Rule #3 for type AskrenechannelobservationObservations
+        }
+    }
+}
+
+#[allow(unused_variables)]
+impl From<responses::AskreneconstrainchannelConstraints> for pb::AskreneconstrainchannelConstraints {
+    fn from(c: responses::AskreneconstrainchannelConstraints) -> Self {
         Self {
             layer: c.layer, // Rule #2 for type string
             maximum_msat: c.maximum_msat.map(|f| f.into()), // Rule #2 for type msat?
@@ -4695,25 +4792,11 @@ impl From<responses::AskreneinformchannelConstraints> for pb::Askreneinformchann
 }
 
 #[allow(unused_variables)]
-impl From<responses::AskreneinformchannelImpressions> for pb::AskreneinformchannelImpressions {
-    fn from(c: responses::AskreneinformchannelImpressions) -> Self {
+impl From<responses::AskreneconstrainchannelResponse> for pb::AskreneconstrainchannelResponse {
+    fn from(c: responses::AskreneconstrainchannelResponse) -> Self {
         Self {
-            amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
-            layer: c.layer, // Rule #2 for type string
-            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
-            timestamp: c.timestamp, // Rule #2 for type u64
-        }
-    }
-}
-
-#[allow(unused_variables)]
-impl From<responses::AskreneinformchannelResponse> for pb::AskreneinformchannelResponse {
-    fn from(c: responses::AskreneinformchannelResponse) -> Self {
-        Self {
-            // Field: AskRene-Inform-Channel.constraints[]
-            constraints: c.constraints.into_iter().map(|i| i.into()).collect(), // Rule #3 for type AskreneinformchannelConstraints
-            // Field: AskRene-Inform-Channel.impressions[]
-            impressions: c.impressions.map(|arr| arr.into_iter().map(|i| i.into()).collect()).unwrap_or(vec![]), // Rule #3
+            // Field: AskRene-Constrain-Channel.constraints[]
+            constraints: c.constraints.into_iter().map(|i| i.into()).collect(), // Rule #3 for type AskreneconstrainchannelConstraints
         }
     }
 }
@@ -7125,14 +7208,41 @@ impl From<requests::AskrenedisablenodeRequest> for pb::AskrenedisablenodeRequest
     }
 }
 
-#[allow(unused_variables)]
+#[allow(unused_variables,deprecated)]
 impl From<requests::AskreneinformchannelRequest> for pb::AskreneinformchannelRequest {
     fn from(c: requests::AskreneinformchannelRequest) -> Self {
         Self {
+            #[allow(deprecated)]
             amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
             inform: c.inform as i32,
+            #[allow(deprecated)]
+            layer: c.layer, // Rule #2 for type string
+            #[allow(deprecated)]
+            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+        }
+    }
+}
+
+#[allow(unused_variables)]
+impl From<requests::AskrenechannelobservationRequest> for pb::AskrenechannelobservationRequest {
+    fn from(c: requests::AskrenechannelobservationRequest) -> Self {
+        Self {
+            amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
+            layer: c.layer, // Rule #2 for type string
+            result: c.result as i32,
+            short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+        }
+    }
+}
+
+#[allow(unused_variables)]
+impl From<requests::AskreneconstrainchannelRequest> for pb::AskreneconstrainchannelRequest {
+    fn from(c: requests::AskreneconstrainchannelRequest) -> Self {
+        Self {
+            amount_msat: Some(c.amount_msat.into()), // Rule #2 for type msat
             layer: c.layer, // Rule #2 for type string
             short_channel_id_dir: c.short_channel_id_dir.to_string(), // Rule #2 for type short_channel_id_dir
+            upper: c.upper, // Rule #2 for type boolean?
         }
     }
 }
@@ -7243,6 +7353,7 @@ impl From<requests::XpayRequest> for pb::XpayRequest {
             localinvreqid: c.localinvreqid.map(|v| hex::decode(v).unwrap()), // Rule #2 for type hex?
             maxdelay: c.maxdelay, // Rule #2 for type u32?
             maxfee: c.maxfee.map(|f| f.into()), // Rule #2 for type msat?
+            maxparts: c.maxparts, // Rule #2 for type u32?
             partial_msat: c.partial_msat.map(|f| f.into()), // Rule #2 for type msat?
             payer_note: c.payer_note, // Rule #2 for type string?
             retry_for: c.retry_for, // Rule #2 for type u32?
@@ -9372,7 +9483,7 @@ impl TryFrom<pb::AskrenedisablenodeRequest> for requests::AskrenedisablenodeRequ
     }
 }
 
-#[allow(unused_variables)]
+#[allow(unused_variables,deprecated)]
 impl TryFrom<pb::AskreneinformchannelRequest> for requests::AskreneinformchannelRequest {
     type Error = tonic::Status;
     fn try_from(c: pb::AskreneinformchannelRequest) -> Result<Self, Self::Error> {
@@ -9381,6 +9492,32 @@ impl TryFrom<pb::AskreneinformchannelRequest> for requests::Askreneinformchannel
             inform: c.inform.try_into().map_err(|e| invalid_argument("inform", e))?,
             layer: c.layer, // Rule #1 for type string
             short_channel_id_dir: cln_rpc::primitives::ShortChannelIdDir::from_str(&c.short_channel_id_dir).map_err(|e| invalid_argument("short_channel_id_dir", e))?, // Rule #1 for type short_channel_id_dir
+        })
+    }
+}
+
+#[allow(unused_variables)]
+impl TryFrom<pb::AskrenechannelobservationRequest> for requests::AskrenechannelobservationRequest {
+    type Error = tonic::Status;
+    fn try_from(c: pb::AskrenechannelobservationRequest) -> Result<Self, Self::Error> {
+        Ok(Self {
+            amount_msat: c.amount_msat.ok_or_else(|| missing_field("amount_msat"))?.into(), // Rule #1 for type msat
+            layer: c.layer, // Rule #1 for type string
+            result: c.result.try_into().map_err(|e| invalid_argument("result", e))?,
+            short_channel_id_dir: cln_rpc::primitives::ShortChannelIdDir::from_str(&c.short_channel_id_dir).map_err(|e| invalid_argument("short_channel_id_dir", e))?, // Rule #1 for type short_channel_id_dir
+        })
+    }
+}
+
+#[allow(unused_variables)]
+impl TryFrom<pb::AskreneconstrainchannelRequest> for requests::AskreneconstrainchannelRequest {
+    type Error = tonic::Status;
+    fn try_from(c: pb::AskreneconstrainchannelRequest) -> Result<Self, Self::Error> {
+        Ok(Self {
+            amount_msat: c.amount_msat.ok_or_else(|| missing_field("amount_msat"))?.into(), // Rule #1 for type msat
+            layer: c.layer, // Rule #1 for type string
+            short_channel_id_dir: cln_rpc::primitives::ShortChannelIdDir::from_str(&c.short_channel_id_dir).map_err(|e| invalid_argument("short_channel_id_dir", e))?, // Rule #1 for type short_channel_id_dir
+            upper: c.upper, // Rule #1 for type boolean?
         })
     }
 }
@@ -9498,6 +9635,7 @@ impl TryFrom<pb::XpayRequest> for requests::XpayRequest {
             localinvreqid: c.localinvreqid.map(|v| hex::encode(v)), // Rule #1 for type hex?
             maxdelay: c.maxdelay, // Rule #1 for type u32?
             maxfee: c.maxfee.map(|a| a.into()), // Rule #1 for type msat?
+            maxparts: c.maxparts, // Rule #1 for type u32?
             partial_msat: c.partial_msat.map(|a| a.into()), // Rule #1 for type msat?
             payer_note: c.payer_note, // Rule #1 for type string?
             retry_for: c.retry_for, // Rule #1 for type u32?

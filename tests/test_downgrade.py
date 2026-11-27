@@ -135,15 +135,16 @@ def test_downgrade_bias(node_factory, executor):
 
 @pytest.mark.skipif(not CLN_PREV_VERSION, reason="Depends on CLN_PREV_VERSION")
 @pytest.mark.skipif(not PREV_LIGHTNINGD, reason="Depends on PREV_LIGHTNINGD")
-def test_downgrade_impressions(node_factory, executor):
-    """Impressions are added since v26.12, the downgrade tool should remove
+def test_downgrade_impressions_and_observations(node_factory, executor):
+    """Impressions and observations are added since v26.12, the downgrade tool should remove
     them while the rest of the askrene data remains."""
     cap_msat = 1000_000_000
     gsfile, nodemap = generate_gossip_store(
         [GenChannel(0, 1, capacity_sats=cap_msat // 1000)]
     )
     l1 = node_factory.get_node(
-        gossip_store_file=gsfile.name, options={"database-upgrade": True}
+        gossip_store_file=gsfile.name, options={"database-upgrade": True,
+                                                "allow-deprecated-apis": True}
     )
 
     chan_dir = scid_dir(nodemap, 0, 1, 0)
@@ -155,6 +156,7 @@ def test_downgrade_impressions(node_factory, executor):
         "created_channels": [],
         "disabled_nodes": [],
         "impressions": [],
+        "observations": [],
         "layer": "test_downgrade",
         "node_biases": [],
         "persistent": True,
@@ -191,6 +193,19 @@ def test_downgrade_impressions(node_factory, executor):
             "timestamp": ret["constraints"][0]["timestamp"],
         }
     )
+
+    ret = l1.rpc.askrene_channel_observation(
+        "test_downgrade", chan_dir, 1000000, "succeeded"
+    )
+
+    expect["observations"] = [
+        {
+            "amount_msat": 1000000,
+            "short_channel_id_dir": chan_dir,
+            "timestamp": ret["observations"][0]["timestamp"],
+            "result": "succeeded",
+        }
+    ]
 
     A_NODE = "020000000000000000000000000000000000000000000000000000000000000001"
     ret = l1.rpc.askrene_create_channel(
@@ -260,6 +275,7 @@ def test_downgrade_impressions(node_factory, executor):
     # in the old node the impressions field doesn't even exist
     if CLN_PREV_VERSION == "v26.06":
         del expect["impressions"]
+        del expect["observations"]
     l1.daemon.executable = PREV_LIGHTNINGD
 
     l1.start()

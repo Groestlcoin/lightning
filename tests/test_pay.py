@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 from pyln.client import RpcError, Millisatoshi
 from pyln.proto.onion import TlvPayload
-from pyln.testing.utils import EXPERIMENTAL_DUAL_FUND, FUNDAMOUNT, scid_to_int
+from pyln.testing.utils import EXPERIMENTAL_DUAL_FUND, FUNDAMOUNT, SLOW_MACHINE, VALGRIND, scid_to_int
 from utils import (
     wait_for, only_one, sync_blockheight, TIMEOUT,
     mine_funding_to_announce, first_scid, serialize_payload_tlv, serialize_payload_final_tlv,
@@ -423,8 +423,10 @@ def test_payment_failed_persistence(node_factory, executor, xpay_handle_pay):
 
     l1.fundchannel(l2, 100000)
 
-    # Expires almost immediately, so it will fail.
-    inv1 = l2.rpc.invoice(1000, 'inv1', 'inv1', 5)
+    # Expires quickly so it will fail after restart, while giving slow runs
+    # (e.g. Valgrind) enough time to send the HTLC before expiry.
+    expiry = 30 if (VALGRIND or SLOW_MACHINE) else 10
+    inv1 = l2.rpc.invoice(1000, 'inv1', 'inv1', expiry)
 
     # Fire off a pay request, it'll get interrupted by a restart
     executor.submit(l1.rpc.pay, inv1['bolt11'])
@@ -438,8 +440,12 @@ def test_payment_failed_persistence(node_factory, executor, xpay_handle_pay):
     del l1.daemon.opts['dev-no-reconnect']
     l1.daemon.disconnect = None
 
-    # Make sure invoice has expired.
-    time.sleep(5 + 1)
+    # Make sure invoice has expired (strictly past expires_at so pay/xpay
+    # also consider it expired).
+    wait_for(lambda: (
+        int(time.time()) > inv1['expires_at']
+        and only_one(l2.rpc.listinvoices('inv1')['invoices'])['status'] == 'expired'
+    ))
 
     # Should reconnect, and fail the payment
     l1.start()
@@ -3402,6 +3408,120 @@ def test_partial_payment(node_factory, bitcoind, executor):
             payment_secret=paysecret,
             partid=3,
             groupid=1)
+
+
+def test_retry_after_success_pending_straggler(node_factory, bitcoind):
+    """A success is final: retrying a payment_hash which already
+    succeeded must not be blocked by a straggling HTLC from the original
+    attempt, because we will not send an HTLC in any case.
+
+    We make the straggler (partid 1) the first row in the wallet, so the
+    check must aggregate the payment rows before deciding: the pending
+    straggler may not shadow the later success.
+    """
+    l1 = node_factory.get_node()
+    # l2 never acknowledges: part 1 is stuck pending forever (but in db).
+    l2 = node_factory.get_node(options={'dev-disable-commit-after': 0})
+    l3, l4 = node_factory.get_nodes(2)
+
+    l1.rpc.connect(l2.info['id'], 'localhost', l2.port)
+    l1.fundchannel(l2, 100000)
+    l1.rpc.connect(l3.info['id'], 'localhost', l3.port)
+    l1.fundchannel(l3, 100000)
+    l2.rpc.connect(l4.info['id'], 'localhost', l4.port)
+    scid24, _ = l2.fundchannel(l4, 100000)
+    l3.rpc.connect(l4.info['id'], 'localhost', l4.port)
+    scid34, _ = l3.fundchannel(l4, 100000)
+    mine_funding_to_announce(bitcoind, [l1, l2, l3, l4])
+
+    # Wait until l1 knows about all channels.
+    wait_for(lambda: len(l1.rpc.listchannels()['channels']) == 8)
+
+    inv = l4.rpc.invoice(1000, 'inv', 'inv', preimage='00' * 32)
+    paysecret = l4.rpc.decode(inv['bolt11'])['payment_secret']
+
+    # Separate routes for each part: r124 delivers 999 of the 1000,
+    # r134 delivers the whole 1000 (so it succeeds on its own).
+    l1.rpc.askrene_create_layer(layer='excl_l2l4')
+    l1.rpc.askrene_update_channel(layer='excl_l2l4', short_channel_id_dir=scid24 + '/0', enabled=False)
+    l1.rpc.askrene_update_channel(layer='excl_l2l4', short_channel_id_dir=scid24 + '/1', enabled=False)
+    r134 = only_one(l1.rpc.getroutes(l1.info['id'], l4.info['id'], 1000, layers=['excl_l2l4', 'auto.localchans', 'auto.sourcefree'], maxfee_msat=10000000, final_cltv=9, maxparts=1)['routes'])['path']
+    l1.rpc.askrene_remove_layer(layer='excl_l2l4')
+
+    l1.rpc.askrene_create_layer(layer='excl_l3l4')
+    l1.rpc.askrene_update_channel(layer='excl_l3l4', short_channel_id_dir=scid34 + '/0', enabled=False)
+    l1.rpc.askrene_update_channel(layer='excl_l3l4', short_channel_id_dir=scid34 + '/1', enabled=False)
+    r124 = only_one(l1.rpc.getroutes(l1.info['id'], l4.info['id'], 999, layers=['excl_l3l4', 'auto.localchans', 'auto.sourcefree'], maxfee_msat=10000000, final_cltv=9, maxparts=1)['routes'])['path']
+    l1.rpc.askrene_remove_layer(layer='excl_l3l4')
+
+    # Part 1 goes via l2 and is stuck pending, but in the wallet.
+    l1.rpc.sendpay(
+        route=r124,
+        payment_hash=inv['payment_hash'],
+        amount_msat=1000,
+        bolt11=inv['bolt11'],
+        payment_secret=paysecret,
+        partid=1,
+        groupid=1,
+    )
+    l1.daemon.wait_for_log('peer_out WIRE_UPDATE_ADD_HTLC')
+
+    # Part 2 goes via l3, delivering the whole amount: invoice paid.
+    l1.rpc.sendpay(
+        route=r134,
+        payment_hash=inv['payment_hash'],
+        amount_msat=1000,
+        bolt11=inv['bolt11'],
+        payment_secret=paysecret,
+        partid=2,
+        groupid=1,
+    )
+    res = l1.rpc.waitsendpay(payment_hash=inv['payment_hash'], partid=2,
+                             groupid=1, timeout=TIMEOUT)
+    assert res['status'] == 'complete'
+
+    # The straggler is still pending when we retry.
+    pays = l1.rpc.listsendpays(payment_hash=inv['payment_hash'])['payments']
+    assert len(pays) == 2
+    assert sorted([p['status'] for p in pays]) == ['complete', 'pending']
+
+    # Retrying partid 2 with a new group succeeds immediately: we know
+    # the preimage, so no HTLC is sent.  It must *not* be stopped by the
+    # (earlier-created, so scanned first!) pending straggler.
+    pay = l1.rpc.sendpay(
+        route=r134,
+        payment_hash=inv['payment_hash'],
+        amount_msat=1000,
+        bolt11=inv['bolt11'],
+        payment_secret=paysecret,
+        partid=2,
+        groupid=2,
+    )
+    assert pay['status'] == 'complete'
+    assert pay['payment_preimage'] == '00' * 32
+
+    # Retrying with the stuck part's partid is refused with "Already
+    # succeeded", *not* "still in progress": a success is final.
+    with pytest.raises(RpcError, match=r'Already succeeded'):
+        l1.rpc.sendpay(
+            route=r134,
+            payment_hash=inv['payment_hash'],
+            amount_msat=1000,
+            bolt11=inv['bolt11'],
+            payment_secret=paysecret,
+            partid=1,
+            groupid=2,
+        )
+
+    # In no case did we send another HTLC for this hash.
+    assert len(l1.rpc.listsendpays(payment_hash=inv['payment_hash'])['payments']) == 2
+
+    # Let the straggler through: it fails, since the invoice is paid.
+    l2.rpc.dev_reenable_commit(l4.info['id'])
+    l2.rpc.dev_reenable_commit(l1.info['id'])
+    with pytest.raises(RpcError, match=r'WIRE_INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS'):
+        l1.rpc.waitsendpay(payment_hash=inv['payment_hash'], partid=1,
+                           groupid=1, timeout=TIMEOUT)
 
 
 def test_partial_payment_timeout(node_factory, bitcoind):
@@ -7369,6 +7489,24 @@ def test_injectpaymentonion_failures(node_factory, executor):
     # PAY_INJECTPAYMENTONION_FAILED
     assert err.value.error['code'] == 218
     assert 'onionreply' in err.value.error['data']
+
+
+def test_injectpaymentonion_zero_partid(node_factory):
+    """partid is documented as non-zero"""
+    l1 = node_factory.get_node()
+    blockheight = l1.rpc.getinfo()['blockheight']
+
+    hops = [{'pubkey': l1.info['id'],
+             'payload': serialize_payload_final_tlv(1000, 18, 1000, blockheight, '00' * 32).hex()}]
+    onion = l1.rpc.createonion(hops=hops, assocdata='00' * 32)
+
+    with pytest.raises(RpcError, match='partid: Must be non-zero'):
+        l1.rpc.injectpaymentonion(onion=onion['onion'],
+                                  payment_hash='00' * 32,
+                                  amount_msat=1000,
+                                  cltv_expiry=blockheight + 18,
+                                  partid=0,
+                                  groupid=0)
 
 
 def test_injectpaymentonion_peerfail(node_factory, executor):

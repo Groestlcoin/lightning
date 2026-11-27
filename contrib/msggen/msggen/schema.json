@@ -210,7 +210,7 @@
       "title": "Command for expiring information in a layer",
       "added": "v24.11",
       "description": [
-        "The **askrene-age** RPC command tells askrene that information added to a layer by *askrene-inform-channel*, *askrene-bias-channel* and *askrene-bias-node* beyond a certain age is less useful.  It currently completely forgets constraints, impressions and biases older than *cutoff*."
+        "The **askrene-age** RPC command tells askrene that information added to a layer by *askrene-inform-channel*, *askrene-bias-channel* and *askrene-bias-node* beyond a certain age is less useful.  It currently completely forgets constraints, impressions, biases and observations older than *cutoff*."
       ],
       "request": {
         "required": [
@@ -228,7 +228,7 @@
           "cutoff": {
             "type": "u64",
             "description": [
-              "The UNIX timestamp: constraints, impressions and biases older than this will be forgotten."
+              "The UNIX timestamp: constraints, impressions, observations and biases older than this will be forgotten."
             ]
           }
         }
@@ -249,7 +249,7 @@
           "num_removed": {
             "type": "u64",
             "description": [
-              "The number of constraints, impressions and biases removed from *layer*"
+              "The number of constraints, impressions, observations and biases removed from *layer*"
             ]
           }
         }
@@ -279,7 +279,7 @@
           },
           "response": {
             "layer": "test_layers",
-            "num_removed": 2
+            "num_removed": 3
           }
         }
       ]
@@ -630,6 +630,289 @@
         }
       ]
     },
+    "askrene-channel-observation.json": {
+      "$schema": "../rpc-schema-draft.json",
+      "type": "object",
+      "rpc": "askrene-channel-observation",
+      "title": "Command to add a channel observation to a layer",
+      "added": "v26.12",
+      "description": [
+        "The **askrene-channel-observation** RPC command tells askrene about channels we used so it can update its liquidity estimates.  For most accuracy, you should remove your own reservations before calling this.  It can be applied whether the current channel exists or not."
+      ],
+      "request": {
+        "required": [
+          "layer",
+          "short_channel_id_dir",
+          "amount_msat",
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "layer": {
+            "type": "string",
+            "description": [
+              "The name of the layer to apply this change to.  Also causes us to consider any reservations which are local to that layer (which is useful for fake channels where `layer` is set in an `askrene-reserve` `path` object)."
+            ]
+          },
+          "short_channel_id_dir": {
+            "type": "short_channel_id_dir",
+            "description": [
+              "The short channel id and direction to apply this change to."
+            ]
+          },
+          "amount_msat": {
+            "type": "msat",
+            "description": [
+              "The amount we used on the channel"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "accepted",
+              "succeeded"
+            ],
+            "description": [
+              "Whether this payment failed (implying that the available liquidity is below this amount), was accepted (implying that the channel has enough liquidity to forward this amount but the funds did not move) or succeeded (implying that the liquidity has been reduced in this direction)"
+            ]
+          }
+        }
+      },
+      "response": {
+        "required": [
+          "observations"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "observations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "layer",
+                "short_channel_id_dir",
+                "timestamp",
+                "amount_msat",
+                "result"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "short_channel_id_dir": {
+                  "type": "short_channel_id_dir",
+                  "description": [
+                    "The short channel id and direction"
+                  ]
+                },
+                "layer": {
+                  "type": "string",
+                  "description": [
+                    "The layer his observation belongs to."
+                  ]
+                },
+                "timestamp": {
+                  "type": "u64",
+                  "description": [
+                    "The UNIX timestamp when this observation was created."
+                  ]
+                },
+                "amount_msat": {
+                  "type": "msat",
+                  "description": [
+                    "The amount involved in the observation."
+                  ]
+                },
+                "result": {
+                  "type": "string",
+                  "enum": [
+                    "failed",
+                    "accepted",
+                    "succeeded"
+                  ],
+                  "description": [
+                    "The result of the observation."
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "see_also": [
+        "lightning-getroutes(7)",
+        "lightning-askrene-constrain-channel(7)",
+        "lightning-askrene-disable-node(7)",
+        "lightning-askrene-create-channel(7)",
+        "lightning-askrene-listlayers(7)",
+        "lightning-askrene-age(7)"
+      ],
+      "author": [
+        "Lagrang3 [lagrang3@protonmail.com](mailto:lagrang3@protonmail.com) is mainly responsible."
+      ],
+      "resources": [
+        "Main web site: [https://github.com/ElementsProject/lightning](https://github.com/ElementsProject/lightning)"
+      ],
+      "examples": [
+        {
+          "request": {
+            "id": "example:askrene-channel-observation#1",
+            "method": "askrene-channel-observation",
+            "params": {
+              "layer": "test_layers",
+              "short_channel_id_dir": "0x0x1/1",
+              "amount_msat": 100000,
+              "result": "accepted"
+            }
+          },
+          "response": {
+            "observations": [
+              {
+                "layer": "test_layers",
+                "short_channel_id_dir": "0x0x1/1",
+                "timestamp": 1738000000,
+                "amount_msat": 100000,
+                "result": "accepted"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "askrene-constrain-channel.json": {
+      "$schema": "../rpc-schema-draft.json",
+      "type": "object",
+      "rpc": "askrene-constrain-channel",
+      "title": "Command to add channel capacity restrictions to layer",
+      "added": "v26.12",
+      "description": [
+        "The **askrene-constrain-channel** RPC command adds constraints on the channel's liquidity.  An upper constraint tells askrene that the liquidity available for use must not be greater than the value provided.  A lower constraint tells askrene that the provided value can be routed with 100% certainty."
+      ],
+      "request": {
+        "required": [
+          "layer",
+          "short_channel_id_dir",
+          "amount_msat"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "layer": {
+            "type": "string",
+            "description": [
+              "The name of the layer to apply this change to."
+            ]
+          },
+          "short_channel_id_dir": {
+            "type": "short_channel_id_dir",
+            "description": [
+              "The short channel id and direction to apply this change to."
+            ]
+          },
+          "amount_msat": {
+            "type": "msat",
+            "description": [
+              "The amount we set as an upper or lower constraint."
+            ]
+          },
+          "upper": {
+            "type": "boolean",
+            "default": true,
+            "description": [
+              "Whether this constraint is an upper or a lower value."
+            ]
+          }
+        }
+      },
+      "response": {
+        "required": [
+          "constraints"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "layer",
+                "short_channel_id_dir",
+                "timestamp"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "short_channel_id_dir": {
+                  "type": "short_channel_id_dir",
+                  "description": [
+                    "The short channel id and direction"
+                  ]
+                },
+                "layer": {
+                  "type": "string",
+                  "description": [
+                    "The name of the layer to apply this change to."
+                  ]
+                },
+                "timestamp": {
+                  "type": "u64",
+                  "description": [
+                    "The UNIX timestamp when this constraint was created."
+                  ]
+                },
+                "maximum_msat": {
+                  "type": "msat",
+                  "description": [
+                    "The maximum value which this channel could pass."
+                  ]
+                },
+                "minimum_msat": {
+                  "type": "msat",
+                  "description": [
+                    "The minimum value which this channel can pass with 100% certainty."
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "see_also": [
+        "lightning-getroutes(7)",
+        "lightning-askrene-channel-observation(7)",
+        "lightning-askrene-disable-node(7)",
+        "lightning-askrene-create-channel(7)",
+        "lightning-askrene-listlayers(7)",
+        "lightning-askrene-age(7)"
+      ],
+      "author": [
+        "Lagrang3 [lagrang3@protonmail.com](mailto:lagrang3@protonmail.com) is mainly responsible."
+      ],
+      "resources": [
+        "Main web site: [https://github.com/ElementsProject/lightning](https://github.com/ElementsProject/lightning)"
+      ],
+      "examples": [
+        {
+          "request": {
+            "id": "example:askrene-constrain-channel#1",
+            "method": "askrene-constrain-channel",
+            "params": {
+              "layer": "test_layers",
+              "short_channel_id_dir": "0x0x1/1",
+              "amount_msat": 100000,
+              "upper": false
+            }
+          },
+          "response": {
+            "constraints": [
+              {
+                "layer": "test_layers",
+                "short_channel_id_dir": "0x0x1/1",
+                "timestamp": 1738000000,
+                "minimum_msat": 100000
+              }
+            ]
+          }
+        }
+      ]
+    },
     "askrene-create-channel.json": {
       "$schema": "../rpc-schema-draft.json",
       "type": "object",
@@ -767,6 +1050,7 @@
                 "channel_updates",
                 "constraints",
                 "impressions",
+                "observations",
                 "biases",
                 "node_biases"
               ],
@@ -952,6 +1236,51 @@
                     }
                   }
                 },
+                "observations": {
+                  "added": "v26.12",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "short_channel_id_dir",
+                      "timestamp",
+                      "amount_msat",
+                      "result"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "short_channel_id_dir": {
+                        "type": "short_channel_id_dir",
+                        "description": [
+                          "The short channel id and direction."
+                        ]
+                      },
+                      "timestamp": {
+                        "type": "u64",
+                        "description": [
+                          "The UNIX timestamp when this observation was created."
+                        ]
+                      },
+                      "amount_msat": {
+                        "type": "msat",
+                        "description": [
+                          "The amount involved in the observation."
+                        ]
+                      },
+                      "result": {
+                        "type": "string",
+                        "enum": [
+                          "failed",
+                          "accepted",
+                          "succeeded"
+                        ],
+                        "description": [
+                          "The result of the observation."
+                        ]
+                      }
+                    }
+                  }
+                },
                 "biases": {
                   "type": "array",
                   "items": {
@@ -1080,6 +1409,7 @@
                 "channel_updates": [],
                 "constraints": [],
                 "impressions": [],
+                "observations": [],
                 "biases": [],
                 "node_biases": []
               }
@@ -1153,6 +1483,10 @@
     "askrene-inform-channel.json": {
       "$schema": "../rpc-schema-draft.json",
       "type": "object",
+      "deprecated": [
+        "v26.12",
+        "v27.09"
+      ],
       "rpc": "askrene-inform-channel",
       "title": "Command to add channel capacity restrictions to layer",
       "added": "v24.11",
@@ -1371,6 +1705,7 @@
                 "created_channels",
                 "channel_updates",
                 "impressions",
+                "observations",
                 "constraints",
                 "biases",
                 "node_biases"
@@ -1568,6 +1903,51 @@
                     }
                   }
                 },
+                "observations": {
+                  "added": "v26.12",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "short_channel_id_dir",
+                      "timestamp",
+                      "amount_msat",
+                      "result"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "short_channel_id_dir": {
+                        "type": "short_channel_id_dir",
+                        "description": [
+                          "The short channel id and direction."
+                        ]
+                      },
+                      "timestamp": {
+                        "type": "u64",
+                        "description": [
+                          "The UNIX timestamp when this observation was created."
+                        ]
+                      },
+                      "amount_msat": {
+                        "type": "msat",
+                        "description": [
+                          "The amount involved in the observation."
+                        ]
+                      },
+                      "result": {
+                        "type": "string",
+                        "enum": [
+                          "failed",
+                          "accepted",
+                          "succeeded"
+                        ],
+                        "description": [
+                          "The result of the observation."
+                        ]
+                      }
+                    }
+                  }
+                },
                 "biases": {
                   "type": "array",
                   "items": {
@@ -1721,6 +2101,14 @@
                   }
                 ],
                 "impressions": [],
+                "observations": [
+                  {
+                    "short_channel_id_dir": "0x0x1/1",
+                    "timestamp": 1738000000,
+                    "amount_msat": 100000,
+                    "result": "accepted"
+                  }
+                ],
                 "biases": [
                   {
                     "short_channel_id_dir": "116x1x1/1",
@@ -1774,6 +2162,14 @@
                   }
                 ],
                 "impressions": [],
+                "observations": [
+                  {
+                    "short_channel_id_dir": "0x0x1/1",
+                    "timestamp": 1738000000,
+                    "amount_msat": 100000,
+                    "result": "accepted"
+                  }
+                ],
                 "biases": [
                   {
                     "short_channel_id_dir": "116x1x1/1",
@@ -1792,6 +2188,7 @@
                 "channel_updates": [],
                 "constraints": [],
                 "impressions": [],
+                "observations": [],
                 "biases": [],
                 "node_biases": []
               }
@@ -41291,6 +41688,14 @@
             "description": [
               "`localinvreqid` is used by offers to link a payment attempt to a local `invoice_request` offer created by lightning-invoicerequest(7). This  ensures that we only make a single payment for an offer, and that the offer is marked `used` once paid."
             ]
+          },
+          "maxparts": {
+            "type": "u32",
+            "added": "v26.12",
+            "description": [
+              "Maximum number of parts (HTLCs) in flight at the same time for this payment. xpay may use fewer, and never uses more. 0 (the default) means no user limit: xpay still starts with at most 6 parts for an unannounced destination, and uses a single part for invoices which do not support multi-part payments."
+            ],
+            "default": "0"
           },
           "dev_use_shadow": {
             "hidden": true,

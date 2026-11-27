@@ -140,6 +140,8 @@ service Node {
 	rpc GetRoutes(GetroutesRequest) returns (GetroutesResponse) {}
 	rpc AskReneDisableNode(AskrenedisablenodeRequest) returns (AskrenedisablenodeResponse) {}
 	rpc AskReneInformChannel(AskreneinformchannelRequest) returns (AskreneinformchannelResponse) {}
+	rpc AskReneChannelObservation(AskrenechannelobservationRequest) returns (AskrenechannelobservationResponse) {}
+	rpc AskReneConstrainChannel(AskreneconstrainchannelRequest) returns (AskreneconstrainchannelResponse) {}
 	rpc AskReneCreateChannel(AskrenecreatechannelRequest) returns (AskrenecreatechannelResponse) {}
 	rpc AskReneUpdateChannel(AskreneupdatechannelRequest) returns (AskreneupdatechannelResponse) {}
 	rpc AskReneBiasChannel(AskrenebiaschannelRequest) returns (AskrenebiaschannelResponse) {}
@@ -4142,6 +4144,7 @@ message AskrenelistlayersLayers {
 	repeated AskrenelistlayersLayersBiases biases = 8;
 	repeated AskrenelistlayersLayersNodeBiases node_biases = 9;
 	repeated AskrenelistlayersLayersImpressions impressions = 10;
+	repeated AskrenelistlayersLayersObservations observations = 11;
 }
 
 message AskrenelistlayersLayersBiases {
@@ -4193,6 +4196,19 @@ message AskrenelistlayersLayersNodeBiases {
 	uint64 timestamp = 5;
 }
 
+message AskrenelistlayersLayersObservations {
+	// AskRene-ListLayers.layers[].observations[].result
+	enum AskrenelistlayersLayersObservationsResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
+	AskrenelistlayersLayersObservationsResult result = 2;
+	string short_channel_id_dir = 3;
+	uint64 timestamp = 4;
+}
+
 message AskrenecreatelayerRequest {
 	string layer = 1;
 	optional bool persistent = 2;
@@ -4213,6 +4229,7 @@ message AskrenecreatelayerLayers {
 	repeated AskrenecreatelayerLayersBiases biases = 8;
 	repeated AskrenecreatelayerLayersNodeBiases node_biases = 9;
 	repeated AskrenecreatelayerLayersImpressions impressions = 10;
+	repeated AskrenecreatelayerLayersObservations observations = 11;
 }
 
 message AskrenecreatelayerLayersBiases {
@@ -4256,6 +4273,19 @@ message AskrenecreatelayerLayersNodeBiases {
 	sint64 out_bias = 3;
 	optional string description = 4;
 	uint64 timestamp = 5;
+}
+
+message AskrenecreatelayerLayersObservations {
+	// AskRene-Create-Layer.layers[].observations[].result
+	enum AskrenecreatelayerLayersObservationsResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
+	AskrenecreatelayerLayersObservationsResult result = 2;
+	string short_channel_id_dir = 3;
+	uint64 timestamp = 4;
 }
 
 message AskreneremovelayerRequest {
@@ -4350,38 +4380,88 @@ message AskrenedisablenodeResponse {
 message AskreneinformchannelRequest {
 	// AskRene-Inform-Channel.inform
 	enum AskreneinformchannelInform {
-		CONSTRAINED = 0;
-		UNCONSTRAINED = 1;
-		SUCCEEDED = 2;
+		CONSTRAINED = 0 [deprecated = true];
+		UNCONSTRAINED = 1 [deprecated = true];
+		SUCCEEDED = 2 [deprecated = true];
 	}
-	string layer = 1;
-	string short_channel_id_dir = 6;
-	Amount amount_msat = 7;
-	AskreneinformchannelInform inform = 8;
+	string layer = 1 [deprecated = true];
+	string short_channel_id_dir = 6 [deprecated = true];
+	Amount amount_msat = 7 [deprecated = true];
+	AskreneinformchannelInform inform = 8 [deprecated = true];
 	reserved 2, 3, 4, 5;
 	reserved "direction", "maximum_msat", "minimum_msat", "short_channel_id";
 }
 
 message AskreneinformchannelResponse {
-	repeated AskreneinformchannelConstraints constraints = 2;
-	repeated AskreneinformchannelImpressions impressions = 3;
+	repeated AskreneinformchannelConstraints constraints = 2 [deprecated = true];
+	repeated AskreneinformchannelImpressions impressions = 3 [deprecated = true];
 	reserved 1;
 	reserved "constraint";
 }
 
 message AskreneinformchannelConstraints {
-	string short_channel_id_dir = 1;
-	string layer = 2;
-	uint64 timestamp = 3;
-	optional Amount maximum_msat = 4;
-	optional Amount minimum_msat = 5;
+	string short_channel_id_dir = 1 [deprecated = true];
+	string layer = 2 [deprecated = true];
+	uint64 timestamp = 3 [deprecated = true];
+	optional Amount maximum_msat = 4 [deprecated = true];
+	optional Amount minimum_msat = 5 [deprecated = true];
 }
 
 message AskreneinformchannelImpressions {
+	Amount amount_msat = 1 [deprecated = true];
+	string layer = 2 [deprecated = true];
+	string short_channel_id_dir = 3 [deprecated = true];
+	uint64 timestamp = 4 [deprecated = true];
+}
+
+message AskrenechannelobservationRequest {
+	// AskRene-Channel-Observation.result
+	enum AskrenechannelobservationResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
+	string layer = 2;
+	AskrenechannelobservationResult result = 3;
+	string short_channel_id_dir = 4;
+}
+
+message AskrenechannelobservationResponse {
+	repeated AskrenechannelobservationObservations observations = 1;
+}
+
+message AskrenechannelobservationObservations {
+	// AskRene-Channel-Observation.observations[].result
+	enum AskrenechannelobservationObservationsResult {
+		FAILED = 0;
+		ACCEPTED = 1;
+		SUCCEEDED = 2;
+	}
+	Amount amount_msat = 1;
+	string layer = 2;
+	AskrenechannelobservationObservationsResult result = 3;
+	string short_channel_id_dir = 4;
+	uint64 timestamp = 5;
+}
+
+message AskreneconstrainchannelRequest {
 	Amount amount_msat = 1;
 	string layer = 2;
 	string short_channel_id_dir = 3;
-	uint64 timestamp = 4;
+	optional bool upper = 4;
+}
+
+message AskreneconstrainchannelResponse {
+	repeated AskreneconstrainchannelConstraints constraints = 1;
+}
+
+message AskreneconstrainchannelConstraints {
+	string layer = 1;
+	optional Amount maximum_msat = 2;
+	optional Amount minimum_msat = 3;
+	string short_channel_id_dir = 4;
+	uint64 timestamp = 5;
 }
 
 message AskrenecreatechannelRequest {
@@ -4508,6 +4588,7 @@ message XpayRequest {
 	optional string label = 9;
 	optional bytes localinvreqid = 10;
 	optional bool dev_use_shadow = 11;
+	optional uint32 maxparts = 12;
 }
 
 message XpayResponse {

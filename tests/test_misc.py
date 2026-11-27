@@ -3159,8 +3159,13 @@ def test_recoverchannel_closed_sibling(node_factory, bitcoind):
     sync_blockheight(bitcoind, [l2])
     l2.rpc.recoverchannel(scb)
     # Connect from l1 (already autoreconnecting): dialing from l2 races that
-    # attempt and can hit a simultaneous-connect teardown.
-    l1.rpc.connect(l2.info['id'], 'localhost', l2.port)
+    # attempt and can hit a simultaneous-connect teardown.  l2 disconnects as
+    # soon as it sends the stub-channel errors, which can beat l1's
+    # peer_connected hook and fail connect with "disconnected during connection".
+    try:
+        l1.rpc.connect(l2.info['id'], 'localhost', l2.port)
+    except RpcError as err:
+        assert "disconnected during connection" in err.error['message']
 
     wait_for(lambda: [c['state'] for c in l1.rpc.listpeerchannels()['channels']
                       if c.get('short_channel_id') == c_live] == ['AWAITING_UNILATERAL'])
@@ -4833,6 +4838,35 @@ def test_setconfig_access(node_factory, bitcoind):
 
     # Don't break pytest cleanup!
     os.chmod(includedir, 0o700)
+
+
+def test_setconfig_access_explicit_conf(node_factory):
+    """With an explicit --conf in a directory we can't write, every setconfig
+    fails, not just the first: failing it used to free the --conf filename,
+    and the next setconfig crashed."""
+    l1 = node_factory.get_node(start=False)
+    confdir = os.path.join(l1.daemon.opts.get("lightning-dir"), "etc")
+    os.mkdir(confdir)
+    conffile = os.path.join(confdir, "config")
+    with open(conffile, 'w'):
+        pass
+    l1.daemon.opts['conf'] = conffile
+    l1.start()
+
+    os.chmod(confdir, 0o550)
+    try:
+        for val in (20000, 30000):
+            # check goes through the same writability test.
+            with pytest.raises(RpcError, match=f'Cannot write to config file {conffile}'):
+                l1.rpc.check("setconfig", config="min-capacity-sat", val=val)
+            with pytest.raises(RpcError, match=f'Cannot write to config file {conffile}'):
+                l1.rpc.setconfig(config="min-capacity-sat", val=val)
+
+        # The node is still running.
+        l1.rpc.getinfo()
+    finally:
+        # Don't break pytest cleanup!
+        os.chmod(confdir, 0o750)
 
 
 def test_setconfig_changed(node_factory, bitcoind):
