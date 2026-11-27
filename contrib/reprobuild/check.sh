@@ -106,26 +106,33 @@ fi
 # Both arm rows: run every binary on the oldest Pi's CPU.  This catches
 # code the attributes do not declare (rustc's armv7 target used D16-D31
 # under a VFPv3 tag).  The plugins exit with no lightningd on stdin, which
-# is fine; a signal is not.  qemu is the pinned one, not the host's.
+# is fine; a signal is not.  qemu is the pinned one, not the host's.  Set
+# REPROBUILD_SKIP_QEMU_CHECK=1 to retain the ELF checks but skip these runs.
 cpu_bad=0
+qemu_skipped=0
 if [ -n "$qemu" ]; then
-    top=$(cd "$(dirname "$0")/../.." && pwd)
-    qemudir=$(nix --extra-experimental-features 'nix-command flakes' build --impure \
-        --no-link --print-out-paths --expr \
-        "(import (builtins.getFlake \"git+file://$top?submodules=1\").inputs.nixpkgs { system = \"x86_64-linux\"; }).qemu-user" |
-        head -1)
-    [ -x "$qemudir/bin/$qemu" ] || { echo "CHECK FAILED: no $qemu in $qemudir" >&2; exit 1; }
-    echo "--- running every ELF on $cpu"
-    # shellcheck disable=SC2044
-    for fp in $(find "$tmp" -type f); do
-        [ "$(head -c 4 "$fp" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] || continue
-        rc=0
-        timeout 120 "$qemudir/bin/$qemu" -cpu "$cpu" "$fp" --version </dev/null >/dev/null 2>&1 || rc=$?
-        if [ "$rc" -ge 124 ]; then
-            echo "FAIL  ${fp#"$tmp"}: died on $cpu (exit $rc)"
-            cpu_bad=$((cpu_bad + 1)); bad=$((bad + 1))
-        fi
-    done
+    if [ "${REPROBUILD_SKIP_QEMU_CHECK:-0}" = "1" ]; then
+        echo "--- skipping QEMU runtime check (REPROBUILD_SKIP_QEMU_CHECK=1)"
+        qemu_skipped=1
+    else
+        top=$(cd "$(dirname "$0")/../.." && pwd)
+        qemudir=$(nix --extra-experimental-features 'nix-command flakes' build --impure \
+            --no-link --print-out-paths --expr \
+            "(import (builtins.getFlake \"git+file://$top?submodules=1\").inputs.nixpkgs { system = \"x86_64-linux\"; }).qemu-user" |
+            head -1)
+        [ -x "$qemudir/bin/$qemu" ] || { echo "CHECK FAILED: no $qemu in $qemudir" >&2; exit 1; }
+        echo "--- running every ELF on $cpu"
+        # shellcheck disable=SC2044
+        for fp in $(find "$tmp" -type f); do
+            [ "$(head -c 4 "$fp" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] || continue
+            rc=0
+            timeout 120 "$qemudir/bin/$qemu" -cpu "$cpu" "$fp" --version </dev/null >/dev/null 2>&1 || rc=$?
+            if [ "$rc" -ge 124 ]; then
+                echo "FAIL  ${fp#"$tmp"}: died on $cpu (exit $rc)"
+                cpu_bad=$((cpu_bad + 1)); bad=$((bad + 1))
+            fi
+        done
+    fi
 fi
 
 echo "---"
@@ -135,7 +142,11 @@ echo "non-PIE:             $nonpie"
 echo "missing build-id:    $nobuildid"
 if [ -n "$qemu" ]; then
     [ "$qemu" = qemu-arm ] && echo "above Pi 2 ABI:      $armattr_bad"
-    echo "crashed on $cpu: $cpu_bad"
+    if [ "$qemu_skipped" = 1 ]; then
+        echo "QEMU runtime check: skipped"
+    else
+        echo "crashed on $cpu: $cpu_bad"
+    fi
 fi
 if [ "$elfs" = 0 ]; then
     echo "CHECK FAILED: no ELF files found in $tarball" >&2

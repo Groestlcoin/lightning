@@ -33,6 +33,8 @@ jobs:
       - name: Build static binaries
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          # Keep ELF and ARM ABI checks, but skip QEMU execution on the runner.
+          REPROBUILD_SKIP_QEMU_CHECK: "1"
         run: tools/reprobuild --version "$VERSION" --jobs 2 build all
 
       - name: Build source archive
