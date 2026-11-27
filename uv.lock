@@ -438,7 +438,7 @@ grpc = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "buf-bin" },
+    { name = "buf-bin", marker = "platform_system != 'FreeBSD'" },
     { name = "crc32c" },
     { name = "flake8" },
     { name = "flask-socketio" },
@@ -474,7 +474,7 @@ provides-extras = ["grpc"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "buf-bin", specifier = "==1.75.0" },
+    { name = "buf-bin", marker = "platform_system != 'FreeBSD'", specifier = "==1.75.0" },
     { name = "crc32c", specifier = ">=2.2.post0" },
     { name = "flake8", specifier = ">=7.0" },
     { name = "flask-socketio", specifier = ">=5" },

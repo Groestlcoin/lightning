@@ -37,7 +37,8 @@ dev = [
   "pdoc3>=0.11.6",
   "pre-commit>=4.3.0",
   # Provides the buf CLI used by check-grpc-breaking
-  "buf-bin==1.75.0",
+  # buf-bin does not publish a FreeBSD build; use it on supported platforms.
+  "buf-bin==1.75.0; platform_system != 'FreeBSD'",
 ]
 
 [project.optional-dependencies]
