@@ -1,10 +1,11 @@
-name: Ubuntu only release
+name: Reproducible build
 
 on: [push, pull_request]
 
 jobs:
 
   jammy:
+    name: Build on Jammy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -23,6 +24,7 @@ jobs:
           retention-days: 7
 
   noble:
+    name: Build on Noble
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -41,6 +43,7 @@ jobs:
           retention-days: 7
 
   resolute:
+    name: Build on Resolute
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

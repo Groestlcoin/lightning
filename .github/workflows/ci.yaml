@@ -3,6 +3,7 @@ name: CI Ubuntu
 on: [push, pull_request]
 jobs:
   build:
+    name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:

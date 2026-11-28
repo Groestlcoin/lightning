@@ -3,26 +3,14 @@ name: CI MacOS
 on: [push, pull_request]
 jobs:
   testmacos:
-    name: Build
+    name: Build on MacOS
     runs-on: macos-latest
     timeout-minutes: 120
     strategy:
       fail-fast: true
-      matrix:
-        groestlcoind-version: ["27.0"]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Download Groestlcoin ${{ matrix.groestlcoind-version }} & install binaries
-        run: |
-          export GROESTLCOIND_VERSION=${{ matrix.groestlcoind-version }}
-          export TARGET_ARCH="arm64-apple-darwin"
-
-          wget https://github.com/Groestlcoin/groestlcoin/releases/download/v${GROESTLCOIND_VERSION}/groestlcoin-${GROESTLCOIND_VERSION}-${TARGET_ARCH}.tar.gz
-          tar -xzf groestlcoin-${GROESTLCOIND_VERSION}-${TARGET_ARCH}.tar.gz
-          sudo mv groestlcoin-${GROESTLCOIND_VERSION}/bin/* /usr/local/bin
-          rm -rf groestlcoin-${GROESTLCOIND_VERSION}-${TARGET_ARCH}.tar.gz groestlcoin-${GROESTLCOIND_VERSION}
 
       - name: Set up Python 3.10
         uses: actions/setup-python@v7

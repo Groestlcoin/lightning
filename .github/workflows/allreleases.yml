@@ -1,9 +1,10 @@
-name: ALL release
+name: Reproducible build
 
 on: [push, pull_request]
 
 jobs:
   release:
+    name: Old style release builds
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
