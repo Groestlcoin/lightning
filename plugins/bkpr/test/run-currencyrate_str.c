@@ -402,6 +402,14 @@ const char *rpc_scan_datastore_hex(const tal_t *ctx UNNEEDED,
 /* Generated stub for send_outreq */
 struct command_result *send_outreq(const struct out_req *req UNNEEDED)
 { fprintf(stderr, "send_outreq called!\n"); abort(); }
+/* Generated stub for u32_jsonfmt */
+bool u32_jsonfmt(struct command *cmd UNNEEDED, struct json_stream *js UNNEEDED,
+		 const char *fieldname UNNEEDED, u32 *i UNNEEDED)
+{ fprintf(stderr, "u32_jsonfmt called!\n"); abort(); }
+/* Generated stub for u32_option */
+char *u32_option(struct command *cmd UNNEEDED, const char *arg UNNEEDED,
+		 bool check_only UNNEEDED, u32 *i UNNEEDED)
+{ fprintf(stderr, "u32_option called!\n"); abort(); }
 /* Generated stub for update_channel_onchain_fees */
 char *update_channel_onchain_fees(const tal_t *ctx UNNEEDED,
 				  struct command *cmd UNNEEDED,

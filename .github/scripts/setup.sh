@@ -71,7 +71,7 @@ BUILD_PKGS=(
      python3-setuptools
      qemu-system
      qemu-system-arm
-     qemu-user-static
+     qemu-user-binfmt
      shellcheck
      software-properties-common
      tcl
