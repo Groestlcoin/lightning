@@ -2,12 +2,14 @@
 #include "config.h"
 #include <bitcoin/script.h>
 #include <bitcoin/signature.h>
+#include <ccan/mem/mem.h>
 #include <ccan/tal/str/str.h>
 #include <closingd/simpleclosed_wiregen.h>
 #include <common/features.h>
 #include <common/fee_states.h>
 #include <common/memleak.h>
 #include <common/shutdown_scriptpubkey.h>
+#include <common/simple_close_weight.h>
 #include <common/timeout.h>
 #include <errno.h>
 #include <hsmd/permissions.h>
@@ -112,9 +114,67 @@ const char *close_tx_check(const tal_t *ctx,
 	return NULL;
 }
 
+/* simpleclosed works out our output as our balance rounded down, minus the
+ * whole fee if we are the closer.  It checks the tx it hands us, but we
+ * check again rather than trust it: if we have a non-dust balance, an
+ * output must pay it, less at most the fee at max_feerate_wepay.
+ * Returns an error string, or NULL on success. */
+static const char *close_tx_pays_us(const tal_t *ctx,
+				    const struct channel *channel,
+				    const struct bitcoin_tx *tx,
+				    u32 max_feerate_wepay)
+{
+	struct amount_sat expected_amt_tous;
+	bool our_output_exists = false;
+
+	expected_amt_tous = amount_msat_to_sat_round_down(channel->our_msat);
+	if (!amount_sat_sub(&expected_amt_tous,
+			    expected_amt_tous,
+			    amount_sat((u64)max_feerate_wepay * SIMPLE_CLOSE_WEIGHT / 1000)))
+		expected_amt_tous = AMOUNT_SAT(0);
+
+	/* A dust balance gets no output. */
+	if (amount_sat_less(expected_amt_tous, channel->our_config.dust_limit))
+		return NULL;
+
+	/* close_tx_check already made sure at most one output pays to us. */
+	for (size_t i = 0; i < tx->wtx->num_outputs; i++) {
+		const struct wally_tx_output *out = &tx->wtx->outputs[i];
+		if (!memeq(out->script, out->script_len,
+			   channel->shutdown_scriptpubkey[LOCAL],
+			   tal_bytelen(channel->shutdown_scriptpubkey[LOCAL])))
+			continue;
+		our_output_exists = true;
+		if (amount_sat_greater_eq(bitcoin_tx_output_get_amount_sat(tx, i),
+					  expected_amt_tous))
+			return NULL;
+	}
+
+	if (!our_output_exists)
+		return tal_fmt(ctx,
+			       "No output pays to us, and we expect at least %s",
+			       fmt_amount_sat(ctx, expected_amt_tous));
+	return tal_fmt(ctx,
+		       "Output to us doesn't pay enough (we expected at least %s)",
+		       fmt_amount_sat(ctx, expected_amt_tous));
+}
+
+static u32 feerate_for_close(const struct channel *channel)
+{
+	struct lightningd *ld = channel->peer->ld;
+	u32 feerate_perkw = mutual_close_feerate(ld->topology);
+	if (!feerate_perkw) {
+		feerate_perkw = get_feerate(channel->fee_states,
+					    channel->opener, LOCAL) / 2;
+		if (feerate_perkw < get_feerate_floor(ld->topology))
+			feerate_perkw = get_feerate_floor(ld->topology);
+	}
+	return feerate_perkw;
+}
+
 /* Master receives simpleclosed_got_sig: validate remote sig, store mutual
  * close tx, and reply with txid.  drop_to_chain handles broadcast. */
-static void handle_simpleclosed_got_sig(struct channel *channel, const u8 *msg)
+static void handle_simpleclosed_our_closing_tx(struct channel *channel, const u8 *msg)
 {
 	struct lightningd *ld = channel->peer->ld;
 	struct bitcoin_tx *tx;
@@ -122,14 +182,18 @@ static void handle_simpleclosed_got_sig(struct channel *channel, const u8 *msg)
 	struct bitcoin_signature sig;
 	const u8 *funding_wscript;
 
-	if (!fromwire_simpleclosed_got_sig(tmpctx, msg, &tx, &sig)) {
+	if (!fromwire_simpleclosed_our_closing_tx(tmpctx, msg, &tx, &sig)) {
 		channel_internal_error(channel, "bad simpleclosed_got_sig: %s",
 			tal_hex(msg, msg));
 		return;
 	}
 	tx->chainparams = chainparams;
 
+	/* Check it is well-formed, didn't spend too much on fees */
 	const char *err = close_tx_check(tmpctx, channel, tx);
+	if (!err)
+		err = close_tx_pays_us(tmpctx, channel, tx,
+				       channel->simple_close_feerate);
 	if (err) {
 		channel_internal_error(channel,
 			"bad simpleclosed_got_sig: %s",
@@ -153,36 +217,38 @@ static void handle_simpleclosed_got_sig(struct channel *channel, const u8 *msg)
 
 	bitcoin_txid(tx, &txid);
 	log_info(channel->log,
-		"Simple close: stored closer tx %s",
+		"Simple close: stored our tx %s",
 		fmt_bitcoin_txid(tmpctx, &txid));
 
 	subd_send_msg(channel->owner,
-		take(towire_simpleclosed_got_sig_reply(NULL, &txid)));
+		      take(towire_simpleclosed_our_closing_tx_reply(NULL, &txid)));
 }
 
-/* Master receives simpleclosed_closee_broadcast: validate remote sig and
+/* Master receives simpleclosed_their_closing_tx: validate remote sig and
  * store the mutual close tx.  drop_to_chain handles broadcast. */
-static void handle_simpleclosed_closee_broadcast(struct channel *channel,
+static void handle_simpleclosed_their_closing_tx(struct channel *channel,
 						 const u8 *msg)
 {
-	struct lightningd *ld = channel->peer->ld;
 	struct bitcoin_tx *tx;
 	struct bitcoin_txid txid;
 	struct bitcoin_signature sig;
 	const u8 *funding_wscript;
 
-	if (!fromwire_simpleclosed_closee_broadcast(tmpctx, msg, &tx, &sig)) {
+	if (!fromwire_simpleclosed_their_closing_tx(tmpctx, msg, &tx, &sig)) {
 		channel_internal_error(channel,
-			"bad simpleclosed_closee_broadcast: %s",
+			"bad simpleclosed_their_closing_tx: %s",
 			tal_hex(msg, msg));
 		return;
 	}
 	tx->chainparams = chainparams;
 
+	/* Their tx, we don't pay any fee */
 	const char *err = close_tx_check(tmpctx, channel, tx);
+	if (!err)
+		err = close_tx_pays_us(tmpctx, channel, tx, 0);
 	if (err) {
 		channel_internal_error(channel,
-			"bad simpleclosed_closee_broadcast: %s",
+			"bad simpleclosed_their_closing_tx: %s",
 			err);
 		return;
 	}
@@ -193,17 +259,17 @@ static void handle_simpleclosed_closee_broadcast(struct channel *channel,
 	if (!check_tx_sig(tx, 0, NULL, funding_wscript,
 			&channel->channel_info.remote_fundingkey, &sig)) {
 		channel_internal_error(channel,
-			"bad simpleclosed_closee_broadcast: invalid sig: %s",
+			"bad simpleclosed_their_closing_tx: invalid sig: %s",
 			tal_hex(msg, msg));
 		return;
 	}
 
-	channel_set_last_tx(channel, tx, &sig);
-	wallet_channel_save(ld->wallet, channel);
+	/* We don't save their tx, we just broadcast it. */
+	sign_and_broadcast_their_closing(channel, tx, &sig);
 
 	bitcoin_txid(tx, &txid);
 	log_info(channel->log,
-		"Simple close: stored closee tx %s",
+		"Simple close: broadcast their tx %s",
 		fmt_bitcoin_txid(tmpctx, &txid));
 }
 
@@ -264,11 +330,11 @@ static unsigned int simpleclosed_msg(struct subd *sd, const u8 *msg,
 	enum simpleclosed_wire t = fromwire_peektype(msg);
 
 	switch (t) {
-	case WIRE_SIMPLECLOSED_GOT_SIG:
-		handle_simpleclosed_got_sig(sd->channel, msg);
+	case WIRE_SIMPLECLOSED_OUR_CLOSING_TX:
+		handle_simpleclosed_our_closing_tx(sd->channel, msg);
 		return 0;
-	case WIRE_SIMPLECLOSED_CLOSEE_BROADCAST:
-		handle_simpleclosed_closee_broadcast(sd->channel, msg);
+	case WIRE_SIMPLECLOSED_THEIR_CLOSING_TX:
+		handle_simpleclosed_their_closing_tx(sd->channel, msg);
 		return 0;
 	case WIRE_SIMPLECLOSED_COMPLETE:
 		handle_simpleclosed_complete(sd->channel, msg);
@@ -276,7 +342,7 @@ static unsigned int simpleclosed_msg(struct subd *sd, const u8 *msg,
 
 	/* Inbound-only (master→daemon) — should not be received here. */
 	case WIRE_SIMPLECLOSED_INIT:
-	case WIRE_SIMPLECLOSED_GOT_SIG_REPLY:
+	case WIRE_SIMPLECLOSED_OUR_CLOSING_TX_REPLY:
 		break;
 	}
 
@@ -286,7 +352,6 @@ static unsigned int simpleclosed_msg(struct subd *sd, const u8 *msg,
 void peer_start_simpleclosed(struct channel *channel, struct peer_fd *peer_fd)
 {
 	u8 *initmsg;
-	u32 feerate_perkw;
 	struct amount_msat their_msat;
 	int hsmfd;
 	struct lightningd *ld = channel->peer->ld;
@@ -340,14 +405,6 @@ void peer_start_simpleclosed(struct channel *channel, struct peer_fd *peer_fd)
 		return;
 	}
 
-	feerate_perkw = mutual_close_feerate(ld->topology);
-	if (!feerate_perkw) {
-		feerate_perkw = get_feerate(channel->fee_states,
-			channel->opener, LOCAL) / 2;
-		if (feerate_perkw < get_feerate_floor(ld->topology))
-			feerate_perkw = get_feerate_floor(ld->topology);
-	}
-
 	/* Wallet key for our output. */
 	if (wallet_can_spend(ld->wallet,
 			     channel->shutdown_scriptpubkey[LOCAL],
@@ -364,13 +421,14 @@ void peer_start_simpleclosed(struct channel *channel, struct peer_fd *peer_fd)
 		local_wallet_ext_key = &ext_key_val;
 	}
 
+	channel->simple_close_feerate = feerate_for_close(channel);
 	initmsg = towire_simpleclosed_init(tmpctx, chainparams, &channel->cid,
 		&channel->funding, channel->funding_sats,
 		&channel->local_funding_pubkey,
 		&channel->channel_info.remote_fundingkey,
 		amount_msat_to_sat_round_down(channel->our_msat),
 		amount_msat_to_sat_round_down(their_msat),
-		channel->our_config.dust_limit, feerate_perkw, local_wallet_index,
+		channel->our_config.dust_limit, channel->simple_close_feerate, local_wallet_index,
 		local_wallet_ext_key, channel->shutdown_scriptpubkey[LOCAL],
 		channel->shutdown_scriptpubkey[REMOTE], channel->opener);
 

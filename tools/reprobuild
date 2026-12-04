@@ -204,9 +204,24 @@ class Driver:
             die("REPRO_S3_ACCESS_KEY_ID / REPRO_S3_SECRET_ACCESS_KEY are not set.\n"
                 "  They are the HMAC key of the shared publisher account; put them in\n"
                 "  the environment for this command only.")
+        # --s3-no-check-bucket: the bucket exists, and the publisher account
+        # may not create buckets, so rclone's existence check (a CreateBucket
+        # call) fails with 403 on some uploads.
         return ["rclone", "--s3-provider", v["REPRO_S3_PROVIDER"],
-                "--s3-endpoint", v["REPRO_S3_ENDPOINT"],
+                "--s3-endpoint", v["REPRO_S3_ENDPOINT"], "--s3-no-check-bucket",
                 "--s3-access-key-id", key, "--s3-secret-access-key", secret]
+
+    def github_remote(self, repo: str) -> str:
+        """The remote of this checkout that points at `repo`, whatever it is
+        called."""
+        pat = re.compile(rf"github\.com[:/]{re.escape(repo)}(\.git)?/?$", re.I)
+        for name in run("git", "-C", str(self.top), "remote", capture=True).split():
+            url = run("git", "-C", str(self.top), "remote", "get-url", "--push", name,
+                      capture=True)
+            if pat.search(url):
+                return name
+        die(f"no remote of this checkout pushes to {repo}.\n"
+            f"  Add one: git remote add upstream git@github.com:{repo}.git")
 
     def vls_source(self) -> str:
         """The VLS pin is read at the rev being built, not from the working
@@ -233,6 +248,22 @@ class Driver:
                 "git", "-C", str(self.top), "describe", "--tags", "--abbrev=7",
                 capture=True)
         return self._version
+
+    def require_release_tag(self) -> None:
+        """Without --version, the artifacts are named by `git describe`, so on
+        an untagged commit they get a label like v26.12rc1-95-g7efb97c that no
+        release has.  That is fine for an experiment and wrong for anything
+        signed: a co-signer who checked out the commit and ran `zip` signed a
+        file nobody else had.  Co-signers use `verify <manifest>`, which takes
+        the version from the manifest."""
+        if self.args.version or self.args.no_sign:
+            return
+        if subprocess.run(["git", "-C", str(self.top), "describe", "--tags",
+                           "--exact-match", "HEAD"], capture_output=True).returncode:
+            die(f"HEAD is not tagged, so the artifacts would be labelled "
+                f"{self.version()}.\n"
+                "  Tag the release first.  To co-sign someone else's build, run\n"
+                "  `tools/reprobuild verify SHA256SUMS-<version>` instead.")
 
     # --- the tree a release is built from ---------------------------------
 
@@ -301,7 +332,10 @@ class Driver:
         check: bool = True,
         merge: bool = False,
         stream_stderr: bool = False,
+        mounts: tuple[str, ...] = (),
     ) -> str:
+        """`mounts` are extra read-only host paths for the container; the
+        host's nix sees them anyway."""
         subs = self.substituters()
         sub = "true" if self.substitute else "false"
         if self.args.host_nix:
@@ -345,7 +379,10 @@ class Driver:
                           "--git-common-dir", capture=True))
         if not common.is_absolute():
             common = self.top / common
-        mounts = [] if common == self.top / ".git" else ["-v", f"{common}:{common}:ro"]
+        docker_mounts = [] if common == self.top / ".git" else ["-v", f"{common}:{common}:ro"]
+        for m in mounts:
+            if not Path(m).is_relative_to(self.top):
+                docker_mounts += ["-v", f"{m}:{m}:ro"]
         # nix's libgit2 fetcher refuses a repository it does not own, and the
         # container runs as root against a tree owned by the invoking user.
         with tempfile.NamedTemporaryFile("w", suffix=".gitconfig") as gc:
@@ -361,7 +398,7 @@ class Driver:
                 "--privileged",
                 "-v",
                 f"{self.top}:{self.top}:ro",
-                *mounts,
+                *docker_mounts,
                 "-v",
                 f"{self.store_dir()}:/nix",
                 "-v",
@@ -605,7 +642,28 @@ class Driver:
         info("building " + ", ".join(name for _, name, _, _ in specs))
         for dst in self._artifacts(specs):
             if dst.name.endswith(".tar.xz"):
-                run(str(self.top / "contrib/reprobuild/check.sh"), str(dst))
+                self.check_tarball(dst)
+
+    def check_tarball(self, tarball: Path) -> None:
+        """check.sh needs readelf and, for the arm rows, qemu-user from the
+        pinned nixpkgs.  Without --host-nix the host has no nix to get them
+        from, so the check runs in the same pinned container as the build,
+        with those tools from the flake's nixpkgs."""
+        script = self.top / "contrib/reprobuild/check.sh"
+        if self.args.host_nix:
+            run(str(script), str(tarball))
+            return
+        flake = self.flake_ref or f"git+file://{self.top}?submodules=1"
+        tools = " ".join(["binutils", "coreutils", "findutils", "gnugrep",
+                          "gnused", "gnutar", "xz", "qemu-user"])
+        expr = (f'let p = import (builtins.getFlake "{flake}").inputs.nixpkgs {{ }};'
+                f' in p.buildEnv {{ name = "reprobuild-check"; paths = with p; [ {tools} ]; }}')
+        self.nix(
+            "shell", "--impure", "--expr", expr, "-c",
+            "sh", "-c", 'CHECK_QEMU_DIR=$(dirname "$(command -v qemu-arm)") exec sh "$0" "$1"',
+            str(script), str(tarball),
+            mounts=(str(tarball.parent),),
+        )
 
     def verb_build(self, archs: list[str]) -> None:
         self.build_release(archs)
@@ -904,6 +962,7 @@ class Driver:
         # can block for half an hour.  Summoning someone to unlock a smartcard
         # and then refusing the run for a dirty tree is the wrong order.
         self.prepare_tree()
+        self.require_release_tag()
         self.preflight_sign()
         ver, vlsver, out = self.version(), self.vls_version(), Path(self.args.out)
         if not out.is_dir():
@@ -1116,26 +1175,28 @@ class Driver:
         if mrev != tagrev:
             die(f"{main.name} was built from {mrev}, but {ver} is {tagrev}.\n"
                 "  Rebuild from the tag, or publish the tag those artifacts came from.")
+        v = self.publish_vars()
+        repo = v["PUBLISH_GITHUB_REPO"]
+        remote = self.github_remote(repo)
+        info(f"publish: the tag goes to {repo} through remote '{remote}'")
         if subprocess.run(["git", "-C", str(self.top), "ls-remote", "--exit-code",
-                           "--tags", "origin", f"refs/tags/{ver}"],
+                           "--tags", remote, f"refs/tags/{ver}"],
                           capture_output=True).returncode == 0:
-            die(f"{ver} is already on the GitHub remote; refusing to publish it twice")
+            die(f"{ver} is already on {repo}; refusing to publish it twice")
         # A tag push publishes the pyln modules on its own schedule, and this
         # verb pushes a tag.  Checked first, because it is the one precondition
-        # that cannot be fixed after the upload has happened.
-        if shutil.which("gh"):
-            state = run("gh", "workflow", "view", "Release 🚀", "--json", "state",
-                        "--jq", ".state", capture=True, check=False) or "unknown"
-            if state.startswith("disabled"):
-                info(f'publish: "Release 🚀" is {state}')
-            elif state == "unknown":
-                info('publish: WARNING: cannot read the "Release 🚀" state; check by hand')
-            else:
-                die(f'the "Release 🚀" workflow is {state}.\n'
-                    '  Run: gh workflow disable "Release 🚀"\n'
-                    "  Re-enable it afterwards.")
-        else:
-            info('publish: WARNING: no gh; check the "Release 🚀" workflow by hand')
+        # that cannot be fixed after the upload has happened.  `gh workflow
+        # view` has no --json, so ask the API; without an answer, refuse.
+        if not shutil.which("gh"):
+            die("publish needs gh, for the workflow check and the GitHub release")
+        state = run("gh", "api", f"repos/{repo}/actions/workflows/release.yml",
+                    "--jq", ".state", capture=True, check=False)
+        if not state:
+            die('cannot read the state of the "Release 🚀" workflow; is gh logged in?')
+        if not state.startswith("disabled"):
+            die(f'the "Release 🚀" workflow is {state}.\n'
+                f'  Run: gh workflow disable "Release 🚀" --repo {repo}')
+        info(f'publish: "Release 🚀" is {state}')
 
         n = self.good_sigs(main, Path(f"{main}.asc"))
         if n < 3:
@@ -1160,7 +1221,6 @@ class Driver:
                     shutil.copyfile(asc, stage / asc.name)
         info(f"publish: staged {len(list(stage.iterdir()))} files in {stage}")
 
-        v = self.publish_vars()
         base = v["PUBLISH_BASE_URL"]
         rclone = self.rclone_args(v)
         # Object versioning is off by decision, so immutability is a driver
@@ -1227,33 +1287,58 @@ class Driver:
                             f"oci:{layout}", f"docker://{repo}lightningd:latest{suffix}")
 
         # The tag last: it is the one step that cannot be taken back.
-        run("git", "-C", str(self.top), "push", "origin", ver)
-        info(f"publish: pushed tag {ver}")
-        if shutil.which("gh"):
-            notes = (f"Reproducible release artifacts: {base}/{ver}/\n\n"
-                     f"Verify with: sha256sum -c SHA256SUMS-{ver}")
-            assets = [str(out / f"clightning-{ver}.zip"), str(main),
-                      *map(str, out.glob(f"{main.name}.asc*"))]
-            if armhf.exists():
-                assets += [str(armhf), *map(str, out.glob(f"{armhf.name}.asc*"))]
-            with tempfile.NamedTemporaryFile("w", suffix=".md") as nf:
-                nf.write(notes)
-                nf.flush()
-                # As a draft, deliberately.  Everything before this point is
-                # already public -- the artifacts are on the download host and
-                # the tag is pushed -- but the release page is the thing people
-                # read, and the runbook has always had the captain check it and
-                # publish it by hand.  Creating it published would skip that
-                # step silently.
-                run("gh", "release", "create", ver, "--draft", "--title", ver,
-                    "--notes-file", nf.name, *assets)
-            info("publish: created the GitHub release as a DRAFT -- review it "
-                 "and publish it by hand")
-        else:
-            info("publish: no gh; create the GitHub release by hand")
-        info('publish: done.  REMEMBER to re-enable the "Release 🚀" workflow')
+        run("git", "-C", str(self.top), "push", remote, f"refs/tags/{ver}")
+        info(f"publish: pushed tag {ver} to {repo}")
+        # Every staged file is attached, the tarballs included: the bucket
+        # refuses listing, so a link to the release's folder there is a 404,
+        # and people expect to find the binaries on the release page.
+        notes = (f"Verify the files you downloaded, then the signatures:\n\n"
+                 f"```\n"
+                 f"sha256sum -c --ignore-missing SHA256SUMS-{ver}\n"
+                 f"gpg --verify SHA256SUMS-{ver}.asc SHA256SUMS-{ver}\n"
+                 f"```\n\n"
+                 f"The co-signers' signatures are the `SHA256SUMS-{ver}.asc.<key id>` "
+                 f"files, and their keys are in "
+                 f"[`contrib/keys`](https://github.com/{repo}/tree/{ver}/contrib/keys).\n")
+        assets = sorted(str(f) for f in stage.iterdir())
+        with tempfile.NamedTemporaryFile("w", suffix=".md") as nf:
+            nf.write(notes)
+            nf.flush()
+            # As a draft, deliberately.  Everything before this point is
+            # already public -- the artifacts are on the download host and
+            # the tag is pushed -- but the release page is the thing people
+            # read, and the runbook has always had the captain check it and
+            # publish it by hand.  Creating it published would skip that
+            # step silently.
+            run("gh", "release", "create", ver, "--repo", repo, "--draft",
+                "--title", ver, "--notes-file", nf.name, *assets)
+        info(f"publish: created the GitHub release as a DRAFT with {len(assets)} "
+             "files -- write the release notes and publish it by hand")
+        # The tag push did not start "Release 🚀", so pyln goes out by hand.
+        dist = "test" if "rc" in ver else "prod"
+        info("publish: done.  Now re-enable the workflow and publish pyln:\n"
+             f'  gh workflow enable "Release 🚀" --repo {repo}\n'
+             f'  gh workflow run "Release 🚀" --repo {repo} --ref {ver} '
+             f"-f version={ver} -f dist-location={dist}")
+
+    def require_emulation(self) -> None:
+        """The smoke tests run every row's container on this host, the
+        foreign ones under binfmt.  A reboot drops binfmt registrations
+        that were made by hand, and finding that out after an hour of
+        building is too late."""
+        for arch in self.arch_list(None):
+            platform = self.platform_of(arch)
+            if subprocess.run(["docker", "run", "--rm", "--platform", platform,
+                               RELEASE_SMOKE_IMAGE, "true"],
+                              capture_output=True).returncode:
+                die(f"this host cannot run {platform} containers.\n"
+                    "  Register the qemu binfmt handlers (they do not survive a reboot):\n"
+                    "  docker run --privileged --rm tonistiigi/binfmt --install arm64,arm")
 
     def verb_all(self) -> None:
+        # Before an hour of building, not after it.
+        self.require_release_tag()
+        self.require_emulation()
         # Normally first, to fail before an hour of building.  --wait-for-key
         # trades that away deliberately: the key is expected to arrive later,
         # so the wait belongs in `sign`, not here.

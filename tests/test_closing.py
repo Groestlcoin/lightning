@@ -220,14 +220,14 @@ def test_closing_different_fees(node_factory, bitcoind, executor):
     wait_for(lambda: len(l1.rpc.listfunds()['outputs']) > numfunds)
 
     # Create them in a batch, for speed!
-    peers = []
-    for feerate in feerates:
-        for b in balance:
-            p = node_factory.get_node(feerates=feerate)
-            p.feerate = feerate
-            p.balance = b
-            l1.rpc.connect(p.info['id'], 'localhost', p.port)
-            peers.append(p)
+    peer_configs = [(feerate, b) for feerate in feerates for b in balance]
+    peers = node_factory.get_nodes(
+        len(peer_configs), opts=[{'feerates': feerate, 'allow_bad_gossip': True} for feerate, _ in peer_configs]
+    )
+    for p, (feerate, b) in zip(peers, peer_configs):
+        p.feerate = feerate
+        p.balance = b
+        l1.rpc.connect(p.info['id'], 'localhost', p.port)
 
     for p in peers:
         p.channel = l1.rpc.fundchannel(p.info['id'], 10**6, minconf=0)['channel_id']
@@ -3343,6 +3343,7 @@ def setup_multihtlc_test(node_factory, bitcoind):
 
 
 @pytest.mark.slow_test
+@pytest.mark.xdist_group("heavy")
 def test_onchain_multihtlc_our_unilateral(node_factory, bitcoind):
     """Node pushes a channel onchain with multiple HTLCs with same payment_hash """
     h, l1, l2, l3, l4, l5, l6, l7 = setup_multihtlc_test(node_factory, bitcoind)
@@ -3398,6 +3399,7 @@ def test_onchain_multihtlc_our_unilateral(node_factory, bitcoind):
 
 
 @pytest.mark.slow_test
+@pytest.mark.xdist_group("heavy")
 def test_onchain_multihtlc_their_unilateral(node_factory, bitcoind):
     """Node pushes a channel onchain with multiple HTLCs with same payment_hash """
     h, l1, l2, l3, l4, l5, l6, l7 = setup_multihtlc_test(node_factory, bitcoind)
@@ -4734,6 +4736,45 @@ def test_simple_close_basic(node_factory, bitcoind, chainparams):
              {o['txid'] for o in l2.rpc.listfunds()['outputs']})
 
 
+def test_simple_close_msat_balances(node_factory, bitcoind, executor):
+    """Both balances have a sub-satoshi remainder: each side rounds the other's
+    balance down too, so both closing transactions verify."""
+    opts = {'experimental-simple-close': None}
+    l1, l2 = node_factory.line_graph(2, opts=opts)
+
+    l1.pay(l2, 123456789)
+    wait_for(lambda: only_one(l2.rpc.listpeerchannels()['channels'])['htlcs'] == [])
+
+    executor.submit(l1.rpc.close, l2.info['id'])
+
+    for n in (l1, l2):
+        n.daemon.wait_for_log(r'Simple close: stored our tx|Bad closer_and_closee_outputs sig')
+        assert n.daemon.is_in_log('Simple close: stored our tx')
+        assert not n.daemon.is_in_log('Bad closer_and_closee_outputs sig')
+
+    bitcoind.generate_block(1, wait_for_mempool=1)
+    wait_for(lambda: only_one(l1.rpc.listpeerchannels()['channels'])['state'] == 'ONCHAIN')
+
+
+def test_simple_close_msat_balances_no_delay(node_factory, bitcoind, executor):
+    """Equal feerates with sub-satoshi balances: both txs pay the same real
+    fee, so neither side holds its tx back for an hour."""
+    opts = {'experimental-simple-close': None}
+    l1, l2 = node_factory.line_graph(2, opts=opts)
+
+    l1.pay(l2, 123456789)
+    wait_for(lambda: only_one(l2.rpc.listpeerchannels()['channels'])['htlcs'] == [])
+
+    executor.submit(l1.rpc.close, l2.info['id'])
+    for n in (l1, l2):
+        n.daemon.wait_for_log('Simple close: stored our tx')
+
+    bitcoind.generate_block(1, wait_for_mempool=1)
+    for n in (l1, l2):
+        wait_for(lambda: only_one(n.rpc.listpeerchannels()['channels'])['state'] == 'ONCHAIN')
+        assert not n.daemon.is_in_log('requesting delayed broadcast')
+
+
 def test_simple_close_closer_pays_fee(node_factory, bitcoind):
     """The closing node (the closer) pays the on-chain fee; the closee gets
     its exact channel balance as an output with no deduction."""
@@ -4884,7 +4925,7 @@ def test_simple_close_restart(node_factory, bitcoind):
 def test_simple_close_closee_path(node_factory, bitcoind):
     """Each node acts as both closer and closee simultaneously.  Verify that
     handle_simpleclosed_closee_broadcast runs on both nodes (confirmed by the
-    'stored closee tx' log) so the peer's closing tx is persisted.  Both
+    'broadcast their tx' log), and that its own closing tx is persisted.  Both
     nodes must claim their output from whichever tx wins the race."""
     opts = {'experimental-simple-close': None}
     l1, l2 = node_factory.line_graph(2, opts=opts)
@@ -4894,16 +4935,11 @@ def test_simple_close_closee_path(node_factory, bitcoind):
 
     l1.rpc.close(l2.info['id'])
 
-    # Both log lines must appear on each node:
-    #   "stored closee tx" — handle_simpleclosed_closee_broadcast ran (peer's tx stored)
-    #   "stored closer tx" — handle_simpleclosed_got_sig ran (our own tx stored)
-    # The closee_broadcast message always arrives before got_sig (closing_complete
-    # is received before closing_sig in the protocol), so use wait_for_logs to
-    # find both in any order rather than two sequential wait_for_log calls.
-    l1.daemon.wait_for_logs(['Simple close: stored closer tx',
-                             'Simple close: stored closee tx'])
-    l2.daemon.wait_for_logs(['Simple close: stored closer tx',
-                             'Simple close: stored closee tx'])
+    # Each node stores its own tx and broadcasts the peer's, in either order.
+    l1.daemon.wait_for_logs(['Simple close: stored our tx',
+                             'Simple close: broadcast their tx'])
+    l2.daemon.wait_for_logs(['Simple close: stored our tx',
+                             'Simple close: broadcast their tx'])
 
     # One of the two conflicting txs confirms; both nodes must see their output.
     bitcoind.generate_block(1, wait_for_mempool=1)
@@ -4912,6 +4948,35 @@ def test_simple_close_closee_path(node_factory, bitcoind):
     sync_blockheight(bitcoind, [l1, l2])
     wait_for(lambda: confirmed_txid in {o['txid'] for o in l1.rpc.listfunds()['outputs']})
     wait_for(lambda: confirmed_txid in {o['txid'] for o in l2.rpc.listfunds()['outputs']})
+
+
+def test_simple_close_closee_only(node_factory, bitcoind, executor):
+    """l1 doesn't get the signature for its own close, but DOES NOT persist the peer's tx."""
+    # l2 has low fees, so txs are different.  The urgent rate only raises
+    # l2's update_fee ceiling: without anchors (liquid) l1 sends ~11000.
+    opts = [{'experimental-simple-close': None},
+            {'experimental-simple-close': None,
+             'feerates': (2000, 1010, 1010, 1010, 1010),
+             'disconnect': ['-WIRE_CLOSING_SIG']}]
+    l1, l2 = node_factory.line_graph(2, opts=opts)
+
+    l1.pay(l2, 200000000)
+    wait_for(lambda: only_one(l2.rpc.listpeerchannels()['channels'])['htlcs'] == [])
+
+    # Get last tx now.
+    last_tx = only_one(l1.db_query("SELECT last_tx FROM channels;"))['last_tx']
+
+    # This won't exit yet.
+    executor.submit(l1.rpc.close, l2.info['id'])
+    l2.daemon.wait_for_log('dev_disconnect: -WIRE_CLOSING_SIG')
+
+    l1.daemon.wait_for_log('Simple close: broadcast their tx')
+    time.sleep(1)
+    assert not l1.daemon.is_in_log('Simple close: stored our tx')
+
+    # We do NOT update last_tx to their tx.
+    l1.stop()
+    assert only_one(l1.db_query("SELECT last_tx FROM channels;"))['last_tx'] == last_tx
 
 
 def test_simple_close_delay_broadcast(node_factory, bitcoind, executor):

@@ -5,7 +5,7 @@ from utils import (
     only_one, wait_for, sync_blockheight, first_channel_id, calc_lease_fee, check_coin_moves,
     scriptpubkey_addr, TIMEOUT
 )
-from pyln.testing.utils import FUNDAMOUNT
+from pyln.testing.utils import FUNDAMOUNT, VALGRIND
 from bitcoin.rpc import JSONRPCError
 
 from pathlib import Path
@@ -2206,6 +2206,17 @@ def test_funder_options(node_factory, bitcoind):
     assert chan_info['funding']['local_funds_msat'] == Millisatoshi('1000000000msat')
 
 
+def test_funder_large_lease_fee_base_sat(node_factory):
+    """Verify lease-fee-base-sat > UINT32_MAX / 1000 does not overflow on init."""
+    opts = {'lease-fee-base-sat': '5000000sat',
+            'lease-fee-basis': 50,
+            'channel-fee-max-base-msat': '500sat',
+            'channel-fee-max-proportional-thousandths': 200}
+    l1 = node_factory.get_node(options=opts)
+    rates = l1.rpc.call('funderupdate')
+    assert rates['lease_fee_base_msat'] == Millisatoshi('5000000sat')
+
+
 @unittest.skipIf(TEST_NETWORK != 'regtest', 'elementsd doesnt yet support PSBT features we need')
 def test_funder_contribution_limits(node_factory, bitcoind):
     opts = {'experimental-dual-fund': None,
@@ -4226,3 +4237,45 @@ def test_duplicate_channel_id_in_db(node_factory, bitcoind):
     # And we can still start with both in the db.
     l2.restart()
     assert [c['channel_id'] for c in l2.rpc.listclosedchannels()['closedchannels']] == [cid, cid]
+
+
+@pytest.mark.openchannel('v1')
+@pytest.mark.openchannel('v2')
+@unittest.skipIf(VALGRIND, "dev-memleak is disabled under VALGRIND")
+def test_openingd_dev_memleak_during_hook(node_factory, executor):
+    release_file = os.path.join(node_factory.directory, 'release_openchannel')
+    plugin_path = os.path.join(node_factory.directory, 'hold_openchannel.py')
+    with open(plugin_path, 'w') as f:
+        f.write(
+            '#!/usr/bin/env python3\n'
+            'import os, time\n'
+            'from pyln.client import Plugin\n'
+            'plugin = Plugin()\n'
+            'def _wait():\n'
+            '    plugin.log("openchannel hook waiting")\n'
+            f'    while not os.path.exists({release_file!r}):\n'
+            '        time.sleep(0.05)\n'
+            '    return {"result": "continue"}\n'
+            '@plugin.hook("openchannel")\n'
+            'def on_oc(openchannel, **kwargs):\n'
+            '    return _wait()\n'
+            '@plugin.hook("openchannel2")\n'
+            'def on_oc2(openchannel2, **kwargs):\n'
+            '    return _wait()\n'
+            'plugin.run()\n'
+        )
+    os.chmod(plugin_path, 0o755)
+
+    l1, l2 = node_factory.get_nodes(2, opts=[{}, {'plugin': plugin_path,
+                                                  'disable-plugin': 'funder'}])
+    l1.fundwallet(10**6)
+    l1.rpc.connect(l2.info['id'], 'localhost', l2.port)
+
+    fut = executor.submit(l1.rpc.fundchannel, l2.info['id'], 10**5)
+    try:
+        l2.daemon.wait_for_log('openchannel hook waiting')
+        leaks = l2.rpc.dev_memleak()['leaks']
+        assert leaks == []
+    finally:
+        open(release_file, 'w').close()
+    fut.result()

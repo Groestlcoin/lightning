@@ -17,6 +17,7 @@
 #include <common/per_peer_state.h>
 #include <common/read_peer_msg.h>
 #include <common/shutdown_scriptpubkey.h>
+#include <common/simple_close_weight.h>
 #include <common/status.h>
 #include <common/subdaemon.h>
 #include <common/utils.h>
@@ -33,11 +34,6 @@
 #define REQ_FD STDIN_FILENO
 #define PEER_FD 3
 #define HSM_FD 4
-
-/* Approx weight of a simple-close tx with both outputs (vbytes * 4 for weight).
- * Input: 41vb, witness: ~222wu/4=55.5vb, outputs: ~65vb each, overhead: 11vb
- * Total ~236 vbytes = ~704 weight + witness ~222 = ~926wu, round to 900. */
-#define SIMPLE_CLOSE_WEIGHT 900
 
 static const u8 *hsm_req(const tal_t *ctx, const u8 *req TAKES)
 {
@@ -57,13 +53,13 @@ static const u8 *hsm_req(const tal_t *ctx, const u8 *req TAKES)
 static struct per_peer_state *pps;
 
 /* Tell master we got peer's closing_sig for our tx; block for txid reply. */
-static struct bitcoin_txid master_got_sig(struct bitcoin_tx *tx,
-					  const struct bitcoin_signature *sig)
+static struct bitcoin_txid master_got_sig_ourtx(const struct bitcoin_tx *tx,
+						const struct bitcoin_signature *sig)
 {
 	struct bitcoin_txid txid;
 	u8 *msg;
 
-	msg = towire_simpleclosed_got_sig(tmpctx, tx, sig);
+	msg = towire_simpleclosed_our_closing_tx(tmpctx, tx, sig);
 	if (!wire_sync_write(REQ_FD, take(msg)))
 		status_failed(STATUS_FAIL_MASTER_IO,
 			"Writing got_sig: %s",
@@ -74,7 +70,7 @@ static struct bitcoin_txid master_got_sig(struct bitcoin_tx *tx,
 		status_failed(STATUS_FAIL_MASTER_IO,
 			"Reading got_sig_reply: %s",
 			strerror(errno));
-	if (!fromwire_simpleclosed_got_sig_reply(msg, &txid))
+	if (!fromwire_simpleclosed_our_closing_tx_reply(msg, &txid))
 		status_failed(STATUS_FAIL_MASTER_IO,
 			"Bad got_sig_reply: %s",
 			tal_hex(tmpctx, msg));
@@ -84,6 +80,7 @@ static struct bitcoin_txid master_got_sig(struct bitcoin_tx *tx,
 /* Build one closing tx variant.  closer_script or closee_script may be NULL
  * to omit that output. */
 static struct bitcoin_tx *make_close_tx(const tal_t *ctx,
+					bool local_is_closer,
 					u32 *local_wallet_index,
 					const struct ext_key *local_wallet_ext_key,
 					const u8 *closer_script,
@@ -96,6 +93,7 @@ static struct bitcoin_tx *make_close_tx(const tal_t *ctx,
 					u32 locktime)
 {
 	return create_simple_close_tx(ctx, local_wallet_index, local_wallet_ext_key,
+		local_is_closer,
 		closer_script, closee_script, funding_wscript, funding, funding_sats,
 		closer_amount, closee_amount, locktime);
 }
@@ -179,7 +177,7 @@ static struct tlv_closing_tlvs *send_closing_complete(
 		 */
 		if (closer_dust) {
 			/* Our output is dust: sign tx with only closee output */
-			tx_closee_only = make_close_tx(tmpctx, NULL, NULL, NULL,
+			tx_closee_only = make_close_tx(tmpctx, true, NULL, NULL, NULL,
 				remote_script, funding_wscript, funding, funding_sats,
 				AMOUNT_SAT(0), closee_amount, locktime);
 			if (tx_closee_only) {
@@ -189,7 +187,7 @@ static struct tlv_closing_tlvs *send_closing_complete(
 			}
 		} else {
 			/* Both outputs present; closee can use this. */
-			tx_both = make_close_tx(tmpctx, local_wallet_index,
+			tx_both = make_close_tx(tmpctx, true, local_wallet_index,
 				local_wallet_ext_key, local_script, remote_script,
 				funding_wscript, funding, funding_sats, closer_amount,
 				closee_amount, locktime);
@@ -208,7 +206,7 @@ static struct tlv_closing_tlvs *send_closing_complete(
 		*     - MAY send a `closer_scriptpubkey` that is a valid `OP_RETURN` script.
 		*     - If it does, the output value MUST be set to zero so that all funds go to fees, as specified in [BOLT #3]...
 		*/
-		tx_closer_only = make_close_tx(tmpctx, local_wallet_index,
+		tx_closer_only = make_close_tx(tmpctx, true, local_wallet_index,
 			local_wallet_ext_key, local_script, NULL, funding_wscript, funding,
 			funding_sats, closer_amount, AMOUNT_SAT(0), locktime);
 		if (tx_closer_only) {
@@ -226,7 +224,7 @@ static struct tlv_closing_tlvs *send_closing_complete(
 		 */
 		if (!closee_dust) {
 			/* Also sign the both-outputs variant. */
-			tx_both = make_close_tx(tmpctx, local_wallet_index,
+			tx_both = make_close_tx(tmpctx, true, local_wallet_index,
 				local_wallet_ext_key, local_script, remote_script,
 				funding_wscript, funding, funding_sats, closer_amount,
 				closee_amount, locktime);
@@ -307,8 +305,10 @@ static struct bitcoin_tx *handle_closing_complete(
 					u32 *local_wallet_index,
 					const struct ext_key *local_wallet_ext_key,
 					struct amount_sat local_sat,
+					struct amount_sat remote_sat,
 					struct amount_sat dust_limit,
 					const u8 *our_last_script,
+					const u8 *their_shutdown_script,
 					const u8 *msg,
 					struct amount_sat *their_fee_out)
 {
@@ -324,15 +324,12 @@ static struct bitcoin_tx *handle_closing_complete(
 	const u8 *funding_wscript;
 	u8 *reply;
 	bool anysegwit = true, option_simple_close = true;
-	struct amount_sat remote_sat;
 
 	if (!fromwire_closing_complete(tmpctx, msg, &their_cid, &closer_script,
 			&closee_script, &fee_sat, &locktime, &tlvs))
 		peer_failed_warn(pps, &their_cid,
 				 "Bad closing_complete: %s",
 				 tal_hex(tmpctx, msg));
-
-	*their_fee_out = fee_sat;
 
 	/* BOLT #2:
 	 * The receiver of `closing_complete` (aka. "the closee"):
@@ -364,18 +361,28 @@ static struct bitcoin_tx *handle_closing_complete(
 			"Invalid closer_scriptpubkey in closing_complete: %s",
 			tal_hex(tmpctx, closer_script));
 
+	/* The peer may pick a new script here, but master only accepts a
+	 * closing tx paying the script from their shutdown (or an
+	 * OP_RETURN), and onchaind recognizes the close by it.  So don't
+	 * sign for a new one: a reconnect lets them send it in shutdown. */
+	if (!is_valid_op_return(closer_script, tal_bytelen(closer_script))
+	    && !scripteq(closer_script, their_shutdown_script))
+		peer_failed_warn(pps, &their_cid,
+			"closing_complete closer_script %s != shutdown script %s: "
+			"reconnect to resync",
+			tal_hex(tmpctx, closer_script),
+			tal_hex(tmpctx, their_shutdown_script));
+
 	funding_wscript = bitcoin_redeem_2of2(tmpctx, local_fundingkey,
 		remote_fundingkey);
-
-	/* Compute amounts: closer pays fee, closee gets remote_sat. */
-	if (!amount_sat_sub(&remote_sat, funding_sats, local_sat))
-		remote_sat = AMOUNT_SAT(0);
 
 	/* BOLT #2:
 	 * The receiver of `closing_complete` (aka. "the closee"):
 	 * - If `fee_satoshis` is greater than the closer's outstanding balance:
 	 *   - MUST either send a `warning` and close the connection, or send an `error` and fail the channel.
 	 */
+	/* Closer pays the fee from its balance, which master rounded down
+	 * like ours: funding_sats - local_sat would round it up instead. */
 	if (is_valid_op_return(closer_script, tal_bytelen(closer_script)))
 		closer_amount = AMOUNT_SAT(0);
 	else if (!amount_sat_sub(&closer_amount, remote_sat, fee_sat))
@@ -417,36 +424,36 @@ static struct bitcoin_tx *handle_closing_complete(
 			peer_failed_warn(pps, &their_cid,
 					 "Our output is dust but no "
 					 "closer_output_only sig provided");
-		chosen_tx = make_close_tx(tmpctx, local_wallet_index,
+		chosen_tx = make_close_tx(tmpctx, false, local_wallet_index,
 			local_wallet_ext_key, closer_script, NULL, funding_wscript,
 			funding, funding_sats, closer_amount, AMOUNT_SAT(0), locktime);
-		reply_tlvs->closer_output_only = our_sig(reply_tlvs, chosen_tx,
-			remote_fundingkey, &sig, "closer_output_only");
 		their_sig = check_their_sig(tlvs->closer_output_only, chosen_tx,
 			funding_wscript, remote_fundingkey, &their_cid,
 			"closer_output_only");
+		reply_tlvs->closer_output_only = our_sig(reply_tlvs, chosen_tx,
+			remote_fundingkey, &sig, "closer_output_only");
 	} else if (tlvs->closer_and_closee_outputs) {
-		chosen_tx = make_close_tx(tmpctx, local_wallet_index,
+		chosen_tx = make_close_tx(tmpctx, false, local_wallet_index,
 			local_wallet_ext_key, closer_script, closee_script,
 			funding_wscript, funding, funding_sats, closer_amount,
 			closee_amount, locktime);
-		reply_tlvs->closer_and_closee_outputs = our_sig(reply_tlvs, chosen_tx,
-			remote_fundingkey, &sig, "closer_and_closee_outputs");
 		their_sig = check_their_sig(tlvs->closer_and_closee_outputs, chosen_tx,
 			funding_wscript, remote_fundingkey, &their_cid,
 			"closer_and_closee_outputs");
+		reply_tlvs->closer_and_closee_outputs = our_sig(reply_tlvs, chosen_tx,
+			remote_fundingkey, &sig, "closer_and_closee_outputs");
 	} else {
 		if (!tlvs->closee_output_only)
 			peer_failed_warn(pps, &their_cid, "No valid sig variant in "
 				"closing_complete");
-		chosen_tx = make_close_tx(tmpctx, local_wallet_index,
+		chosen_tx = make_close_tx(tmpctx, false, local_wallet_index,
 			local_wallet_ext_key, NULL, closee_script, funding_wscript,
 			funding, funding_sats, AMOUNT_SAT(0), closee_amount, locktime);
-		reply_tlvs->closee_output_only = our_sig(reply_tlvs, chosen_tx,
-			remote_fundingkey, &sig, "closee_output_only");
 		their_sig = check_their_sig(tlvs->closee_output_only, chosen_tx,
 			funding_wscript, remote_fundingkey, &their_cid,
 			"closee_output_only");
+		reply_tlvs->closee_output_only = our_sig(reply_tlvs, chosen_tx,
+			remote_fundingkey, &sig, "closee_output_only");
 	}
 
 	/* BOLT #2:
@@ -460,10 +467,14 @@ static struct bitcoin_tx *handle_closing_complete(
 
 	status_debug("Sent closing_sig (as closee), notifying master");
 
+	/* What their tx really pays: with an OP_RETURN closer output that
+	 * is their whole balance, whatever fee_satoshis says. */
+	*their_fee_out = bitcoin_tx_compute_fee(chosen_tx);
+
 	/* Tell master to validate, store, and handle broadcast. */
 	wire_sync_write(REQ_FD,
-			take(towire_simpleclosed_closee_broadcast(NULL,
-					chosen_tx, &their_sig)));
+			take(towire_simpleclosed_their_closing_tx(NULL,
+								  chosen_tx, &their_sig)));
 	return chosen_tx;
 }
 
@@ -561,17 +572,17 @@ static struct bitcoin_tx *handle_closing_sig(
 
 	if (tlvs->closer_output_only) {
 		their_sig.s = *tlvs->closer_output_only;
-		signed_tx = make_close_tx(tmpctx, local_wallet_index,
+		signed_tx = make_close_tx(tmpctx, true, local_wallet_index,
 			local_wallet_ext_key, closer_script, NULL, funding_wscript,
 			funding, funding_sats, closer_amount, AMOUNT_SAT(0), locktime);
 	} else if (tlvs->closee_output_only) {
 		their_sig.s = *tlvs->closee_output_only;
-		signed_tx = make_close_tx(tmpctx, NULL, NULL, NULL, closee_script,
+		signed_tx = make_close_tx(tmpctx, true, NULL, NULL, NULL, closee_script,
 			funding_wscript, funding, funding_sats, AMOUNT_SAT(0),
 			closee_amount, locktime);
 	} else {
 		their_sig.s = *tlvs->closer_and_closee_outputs;
-		signed_tx = make_close_tx(tmpctx, local_wallet_index,
+		signed_tx = make_close_tx(tmpctx, true, local_wallet_index,
 			local_wallet_ext_key, closer_script, closee_script,
 			funding_wscript, funding, funding_sats, closer_amount,
 			closee_amount, locktime);
@@ -614,7 +625,7 @@ int main(int argc, char *argv[])
 	bool got_peer_complete, got_our_sig;
 	struct tlv_closing_tlvs *sent_tlvs;
 	u8 *sent_closer_script, *sent_closee_script;
-	struct amount_sat sent_fee, their_fee;
+	struct amount_sat sent_fee, our_fee, their_fee;
 	u32 sent_locktime = 0;
 
 	subdaemon_setup(argc, argv);
@@ -670,8 +681,8 @@ int main(int argc, char *argv[])
 			}
 			handle_closing_complete(&funding, funding_sats,
 				&local_fundingkey, &remote_fundingkey, local_wallet_index,
-				local_wallet_ext_key, local_sat, dust_limit, local_script,
-				msg, &their_fee);
+				local_wallet_ext_key, local_sat, remote_sat, dust_limit,
+				local_script, remote_script, msg, &their_fee);
 			got_peer_complete = true;
 			break;
 
@@ -686,7 +697,10 @@ int main(int argc, char *argv[])
 				local_wallet_index, local_wallet_ext_key, local_sat,
 				remote_sat, dust_limit, sent_closer_script, sent_closee_script,
 				sent_fee, sent_locktime, sent_tlvs, msg, &their_sig);
-			txid = master_got_sig(closing_tx, &their_sig);
+			/* Rounding down sub-satoshi balances can make this one more
+			 * than sent_fee; compare it with their tx's real fee. */
+			our_fee = bitcoin_tx_compute_fee(closing_tx);
+			txid = master_got_sig_ourtx(closing_tx, &their_sig);
 			status_debug("Closer tx stored by master: %s",
 				fmt_bitcoin_txid(tmpctx, &txid));
 			got_our_sig = true;
@@ -776,13 +790,13 @@ int main(int argc, char *argv[])
 		closer_amount = AMOUNT_SAT(0);
 	bool delay_broadcast = amount_sat_greater(closer_amount, AMOUNT_SAT(0))
 		&& amount_sat_less(closer_amount, remote_sat)
-		&& amount_sat_less(sent_fee, their_fee);
+		&& amount_sat_less(our_fee, their_fee);
 	if (delay_broadcast)
 		status_debug("Simple close: requesting delayed broadcast"
 			" (our output %s < peer %s, our fee %s < their fee %s)",
 			fmt_amount_sat(tmpctx, closer_amount),
 			fmt_amount_sat(tmpctx, remote_sat),
-			fmt_amount_sat(tmpctx, sent_fee),
+			fmt_amount_sat(tmpctx, our_fee),
 			fmt_amount_sat(tmpctx, their_fee));
 
 	wire_sync_write(REQ_FD, take(towire_simpleclosed_complete(NULL, delay_broadcast)));
