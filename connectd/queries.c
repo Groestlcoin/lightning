@@ -329,6 +329,7 @@ void handle_query_short_channel_ids(struct peer *peer, const u8 *msg)
 				  fmt_bitcoin_blkid(tmpctx, &chain));
 		inject_peer_msg(peer,
 				take(towire_reply_short_channel_ids_end(NULL, &chain, 0)));
+		return;
 	}
 
 	/* BOLT #7:
@@ -780,7 +781,8 @@ void handle_query_channel_range(struct peer *peer, const u8 *msg)
 				  "query_channel_range with chainhash %s",
 				  fmt_bitcoin_blkid(tmpctx, &chain_hash));
 		u8 *end = towire_reply_channel_range(NULL, &chain_hash, first_blocknum,
-		                                     number_of_blocks, false, NULL, NULL);
+		                                     number_of_blocks, false,
+		                                     encoding_start(tmpctx, true), NULL);
 		inject_peer_msg(peer, take(end));
 		return;
 	}

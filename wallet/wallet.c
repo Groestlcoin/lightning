@@ -1844,8 +1844,10 @@ static bool wallet_channel_config_load(struct wallet *w, const u64 id,
 	db_bind_u64(stmt, id);
 	db_query_prepared(stmt);
 
-	if (!db_step(stmt))
+	if (!db_step(stmt)) {
+		tal_free(stmt);
 		return false;
+	}
 
 	cc->id = id;
 	cc->dust_limit = db_col_amount_sat(stmt, "dust_limit_satoshis");
@@ -2021,6 +2023,7 @@ static struct channel *wallet_stmt2channel(struct wallet *w, struct db_stmt *stm
 		ok = false;
 
 	if (!ok) {
+		tal_free(fee_states);
 		tal_free(height_states);
 		return NULL;
 	}
@@ -2028,6 +2031,7 @@ static struct channel *wallet_stmt2channel(struct wallet *w, struct db_stmt *stm
 	final_key_idx = db_col_u64(stmt, "shutdown_keyidx_local");
 	if (final_key_idx < 0) {
 		tal_free(fee_states);
+		tal_free(height_states);
 		log_broken(w->log, "%s: Final key < 0", __func__);
 		return NULL;
 	}

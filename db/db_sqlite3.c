@@ -204,8 +204,13 @@ static bool db_sqlite3_setup(struct db *db, bool create)
 	err = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 
-	if (err != SQLITE_DONE)
+	if (err != SQLITE_DONE) {
+		if (wrapper->backup_conn)
+			sqlite3_close(wrapper->backup_conn);
+		sqlite3_close(wrapper->conn);
+		db->conn = tal_free(wrapper);
 		return false;
+	}
 
 	if (db->developer) {
 		sqlite3_prepare_v2(conn2sql(db->conn),
@@ -325,6 +330,7 @@ static bool db_sqlite3_begin_tx(struct db *db)
 			   "BEGIN TRANSACTION;", NULL, NULL, &errmsg);
 	if (err != SQLITE_OK) {
 		db->error = tal_fmt(db, "Failed to begin a transaction: %s", errmsg);
+		sqlite3_free(errmsg);
 		return false;
 	}
 	replicate_statement(db, wrapper, "BEGIN TRANSACTION;");
@@ -342,6 +348,7 @@ static bool db_sqlite3_commit_tx(struct db *db)
 				    "COMMIT;", NULL, NULL, &errmsg);
 	if (err != SQLITE_OK) {
 		db->error = tal_fmt(db, "Failed to commit a transaction: %s", errmsg);
+		sqlite3_free(errmsg);
 		return false;
 	}
 	replicate_statement(db, wrapper, "COMMIT;");

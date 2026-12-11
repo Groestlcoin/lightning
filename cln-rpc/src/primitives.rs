@@ -76,6 +76,11 @@ pub enum ChannelTypeName {
     ZEROCONF_EVEN = 4,
     #[serde(rename = "anchors/even")]
     ANCHORS_EVEN = 5,
+    /// A channel type this version of the crate has no name for, as a newer
+    /// `lightningd` may report. The feature bits are still in the `bits`
+    /// field next to the names.
+    #[serde(other, rename = "unknown")]
+    UNKNOWN = 6,
 }
 
 #[derive(Copy, Clone, Serialize, Deserialize, Debug)]
@@ -332,30 +337,38 @@ macro_rules! amount_or_all {
             where
                 D: Deserializer<'de>,
             {
-                use serde::de::Error;
+                struct AmountOrAllVisitor;
 
-                let value = serde_json::Value::deserialize(deserializer)?;
+                impl<'de> serde::de::Visitor<'de> for AmountOrAllVisitor {
+                    type Value = $name;
 
-                match value {
-                    serde_json::Value::String(s) => {
+                    fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("an unsigned integer amount or \"all\"")
+                    }
+
+                    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+                    where
+                        E: serde::de::Error,
+                    {
+                        Ok($name::$amt_name($amt_name::$from_fn(v)))
+                    }
+
+                    fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+                    where
+                        E: serde::de::Error,
+                    {
                         if s.eq_ignore_ascii_case("all") {
                             Ok($name::All)
                         } else {
-                            Ok($name::$amt_name(
-                                s.try_into()
-                                    .map_err(|_| Error::custom("could not parse amount"))?,
-                            ))
+                            let v = s
+                                .parse::<u64>()
+                                .map_err(|_| E::custom("could not parse amount"))?;
+                            Ok($name::$amt_name($amt_name::$from_fn(v)))
                         }
                     }
-                    serde_json::Value::Number(n) => {
-                        let msat = n
-                            .as_u64()
-                            .ok_or_else(|| Error::custom("could not parse amount"))?;
-
-                        Ok($name::$amt_name($amt_name::$from_fn(msat)))
-                    }
-                    _ => Err(Error::custom("could not parse amount")),
                 }
+
+                deserializer.deserialize_any(AmountOrAllVisitor)
             }
         }
     };
@@ -397,7 +410,7 @@ impl Serialize for ShortChannelId {
     where
         S: Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        serializer.collect_str(self)
     }
 }
 
@@ -406,34 +419,62 @@ impl<'de> Deserialize<'de> for ShortChannelId {
     where
         D: Deserializer<'de>,
     {
-        use serde::de::Error;
-        let s: String = Deserialize::deserialize(deserializer)?;
-        Ok(Self::from_str(&s).map_err(|e| Error::custom(e.to_string()))?)
+        struct ScidVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ScidVisitor {
+            type Value = ShortChannelId;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a short_channel_id string in BLOCKxTXxOUT format")
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                ShortChannelId::from_str(s).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(ScidVisitor)
     }
 }
 
 impl FromStr for ShortChannelId {
     type Err = crate::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let parts: Result<Vec<u64>, _> = s.split('x').map(|p| p.parse()).collect();
-        let parts = parts.with_context(|| format!("Malformed short_channel_id: {}", s))?;
-        if parts.len() != 3 {
+        let (block_s, rest) = s
+            .split_once('x')
+            .ok_or_else(|| anyhow!("Malformed short_channel_id: element count mismatch"))?;
+        let (txindex_s, outnum_s) = rest
+            .split_once('x')
+            .ok_or_else(|| anyhow!("Malformed short_channel_id: element count mismatch"))?;
+        if outnum_s.contains('x') {
             return Err(anyhow!(
                 "Malformed short_channel_id: element count mismatch"
             ));
         }
+
+        let block: u64 = block_s
+            .parse()
+            .with_context(|| format!("Malformed short_channel_id: {}", s))?;
+        let txindex: u64 = txindex_s
+            .parse()
+            .with_context(|| format!("Malformed short_channel_id: {}", s))?;
+        let outnum: u64 = outnum_s
+            .parse()
+            .with_context(|| format!("Malformed short_channel_id: {}", s))?;
+
         // block and txindex are 3 bytes, outnum is 2 bytes: anything
         // larger would spill into the neighbouring field.
-        if parts[0] > 0xFFFFFF || parts[1] > 0xFFFFFF || parts[2] > 0xFFFF {
+        if block > 0xFFFFFF || txindex > 0xFFFFFF || outnum > 0xFFFF {
             return Err(anyhow!(
                 "Malformed short_channel_id: {} has an element out of range",
                 s
             ));
         }
 
-        Ok(ShortChannelId(
-            (parts[0] << 40) | (parts[1] << 16) | (parts[2] << 0),
-        ))
+        Ok(ShortChannelId((block << 40) | (txindex << 16) | outnum))
     }
 }
 impl From<u64> for ShortChannelId {
@@ -471,7 +512,7 @@ impl Serialize for ShortChannelIdDir {
     where
         S: Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        serializer.collect_str(self)
     }
 }
 
@@ -480,25 +521,48 @@ impl<'de> Deserialize<'de> for ShortChannelIdDir {
     where
         D: Deserializer<'de>,
     {
-        use serde::de::Error;
-        let s: String = Deserialize::deserialize(deserializer)?;
-        Ok(Self::from_str(&s).map_err(|e| Error::custom(e.to_string()))?)
+        struct ScidDirVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ScidDirVisitor {
+            type Value = ShortChannelIdDir;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a short_channel_id_dir string in BLOCKxTXxOUT/DIR format")
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                ShortChannelIdDir::from_str(s).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(ScidDirVisitor)
     }
 }
 impl FromStr for ShortChannelIdDir {
     type Err = crate::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let parts: Result<Vec<String>, _> = s.split('/').map(|p| p.parse()).collect();
-        let parts = parts.with_context(|| format!("Malformed short_channel_id_dir: {}", s))?;
-        if parts.len() != 2 {
+        let (scid_s, dir_s) = s
+            .split_once('/')
+            .ok_or_else(|| anyhow!("Malformed short_channel_id_dir: element count mismatch"))?;
+        if dir_s.contains('/') {
             return Err(anyhow!(
                 "Malformed short_channel_id_dir: element count mismatch"
             ));
         }
+        let direction = dir_s.parse::<u32>()?;
+        if direction > 1 {
+            return Err(anyhow!(
+                "Malformed short_channel_id_dir: direction {} out of range",
+                direction
+            ));
+        }
 
         Ok(ShortChannelIdDir {
-            short_channel_id: ShortChannelId::from_str(&parts[0])?,
-            direction: parts[1].parse::<u32>()?,
+            short_channel_id: ShortChannelId::from_str(scid_s)?,
+            direction,
         })
     }
 }
@@ -534,7 +598,10 @@ impl Serialize for Secret {
     where
         S: Serializer,
     {
-        serializer.serialize_str(&hex::encode(&self.0))
+        let mut buf = [0u8; 64];
+        hex::encode_to_slice(self.0, &mut buf).expect("32 bytes encode to 64 hex bytes");
+        let s = std::str::from_utf8(&buf).expect("hex is valid UTF-8");
+        serializer.serialize_str(s)
     }
 }
 
@@ -543,12 +610,31 @@ impl<'de> Deserialize<'de> for Secret {
     where
         D: Deserializer<'de>,
     {
-        use serde::de::Error;
-        let s: String = Deserialize::deserialize(deserializer)?;
-        let h = hex::decode(s).map_err(|_| Error::custom("not a valid hex string"))?;
-        Ok(Secret(h.try_into().map_err(|_| {
-            Error::custom("not a valid hex-encoded hash")
-        })?))
+        struct SecretVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SecretVisitor {
+            type Value = Secret;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a 64-character hex-encoded secret")
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let mut bytes = [0u8; 32];
+                hex::decode_to_slice(s, &mut bytes).map_err(|e| match e {
+                    hex::FromHexError::InvalidStringLength => {
+                        E::custom("not a valid hex-encoded hash")
+                    }
+                    _ => E::custom("not a valid hex string"),
+                })?;
+                Ok(Secret(bytes))
+            }
+        }
+
+        deserializer.deserialize_str(SecretVisitor)
     }
 }
 
@@ -575,7 +661,10 @@ impl Serialize for Outpoint {
     where
         S: Serializer,
     {
-        serializer.serialize_str(&format!("{}:{}", hex::encode(&self.txid), self.outnum))
+        let mut buf = [0u8; 64];
+        hex::encode_to_slice(&self.txid, &mut buf).expect("32 bytes encode to 64 hex bytes");
+        let txid_hex = std::str::from_utf8(&buf).expect("hex is valid UTF-8");
+        serializer.collect_str(&format_args!("{}:{}", txid_hex, self.outnum))
     }
 }
 
@@ -584,25 +673,46 @@ impl<'de> Deserialize<'de> for Outpoint {
     where
         D: Deserializer<'de>,
     {
-        use serde::de::Error;
-        let s: String = Deserialize::deserialize(deserializer)?;
+        struct OutpointVisitor;
 
-        let splits: Vec<&str> = s.split(':').collect();
-        if splits.len() != 2 {
-            return Err(Error::custom("not a valid txid:output tuple"));
+        impl<'de> serde::de::Visitor<'de> for OutpointVisitor {
+            type Value = Outpoint;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a txid:outnum string")
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let (txid_s, outnum_s) = s
+                    .split_once(':')
+                    .ok_or_else(|| E::custom("not a valid txid:output tuple"))?;
+                if outnum_s.contains(':') {
+                    return Err(E::custom("not a valid txid:output tuple"));
+                }
+
+                let mut txid_bytes = [0u8; 32];
+                hex::decode_to_slice(txid_s, &mut txid_bytes).map_err(|e| match e {
+                    hex::FromHexError::InvalidStringLength => {
+                        E::custom(format!("Invalid TxId: {}", e))
+                    }
+                    _ => E::custom("not a valid hex encoded txid"),
+                })?;
+
+                let txid = Sha256::from_slice(&txid_bytes)
+                    .map_err(|e| E::custom(format!("Invalid TxId: {}", e)))?;
+
+                let outnum: u32 = outnum_s
+                    .parse()
+                    .map_err(|e| E::custom(format!("{} is not a valid number: {}", s, e)))?;
+
+                Ok(Outpoint { txid, outnum })
+            }
         }
 
-        let txid_bytes =
-            hex::decode(splits[0]).map_err(|_| Error::custom("not a valid hex encoded txid"))?;
-
-        let txid = Sha256::from_slice(&txid_bytes)
-            .map_err(|e| Error::custom(format!("Invalid TxId: {}", e)))?;
-
-        let outnum: u32 = splits[1]
-            .parse()
-            .map_err(|e| Error::custom(format!("{} is not a valid number: {}", s, e)))?;
-
-        Ok(Outpoint { txid, outnum })
+        deserializer.deserialize_str(OutpointVisitor)
     }
 }
 
@@ -683,7 +793,7 @@ impl From<i32> for ChannelTypeName {
             3 => ChannelTypeName::SCID_ALIAS_EVEN,
             4 => ChannelTypeName::ZEROCONF_EVEN,
             5 => ChannelTypeName::ANCHORS_EVEN,
-            o => panic!("Unmapped ChannelTypeName {}", o),
+            _ => ChannelTypeName::UNKNOWN,
         }
     }
 }
@@ -697,6 +807,7 @@ impl From<ChannelTypeName> for i32 {
             ChannelTypeName::SCID_ALIAS_EVEN => 3,
             ChannelTypeName::ZEROCONF_EVEN => 4,
             ChannelTypeName::ANCHORS_EVEN => 5,
+            ChannelTypeName::UNKNOWN => 6,
         }
     }
 }
@@ -712,35 +823,37 @@ impl Display for ChannelTypeName {
             ChannelTypeName::SCID_ALIAS_EVEN => write!(f, "SCID_ALIAS_EVEN"),
             ChannelTypeName::ZEROCONF_EVEN => write!(f, "ZEROCONF_EVEN"),
             ChannelTypeName::ANCHORS_EVEN => write!(f, "ANCHORS_EVEN"),
+            ChannelTypeName::UNKNOWN => write!(f, "UNKNOWN"),
         }
     }
 }
 
-impl From<i32> for HtlcState {
-    fn from(value: i32) -> Self {
-        match value {
-            0 => HtlcState::SENT_ADD_HTLC,
-            1 => HtlcState::SENT_ADD_COMMIT,
-            2 => HtlcState::RCVD_ADD_REVOCATION,
-            3 => HtlcState::RCVD_ADD_ACK_COMMIT,
-            4 => HtlcState::SENT_ADD_ACK_REVOCATION,
-            5 => HtlcState::RCVD_ADD_ACK_REVOCATION,
-            6 => HtlcState::RCVD_REMOVE_HTLC,
-            7 => HtlcState::RCVD_REMOVE_COMMIT,
-            8 => HtlcState::SENT_REMOVE_REVOCATION,
-            9 => HtlcState::SENT_REMOVE_ACK_COMMIT,
-            10 => HtlcState::RCVD_REMOVE_ACK_REVOCATION,
-            11 => HtlcState::RCVD_ADD_HTLC,
-            12 => HtlcState::RCVD_ADD_COMMIT,
-            13 => HtlcState::SENT_ADD_REVOCATION,
-            14 => HtlcState::SENT_ADD_ACK_COMMIT,
-            15 => HtlcState::SENT_REMOVE_HTLC,
-            16 => HtlcState::SENT_REMOVE_COMMIT,
-            17 => HtlcState::RCVD_REMOVE_REVOCATION,
-            18 => HtlcState::RCVD_REMOVE_ACK_COMMIT,
-            19 => HtlcState::SENT_REMOVE_ACK_REVOCATION,
+impl TryFrom<i32> for HtlcState {
+    type Error = crate::Error;
 
-            n => panic!("Unmapped HtlcState variant: {}", n),
+    fn try_from(value: i32) -> std::result::Result<Self, Self::Error> {
+        match value {
+            0 => Ok(HtlcState::SENT_ADD_HTLC),
+            1 => Ok(HtlcState::SENT_ADD_COMMIT),
+            2 => Ok(HtlcState::RCVD_ADD_REVOCATION),
+            3 => Ok(HtlcState::RCVD_ADD_ACK_COMMIT),
+            4 => Ok(HtlcState::SENT_ADD_ACK_REVOCATION),
+            5 => Ok(HtlcState::RCVD_ADD_ACK_REVOCATION),
+            6 => Ok(HtlcState::RCVD_REMOVE_HTLC),
+            7 => Ok(HtlcState::RCVD_REMOVE_COMMIT),
+            8 => Ok(HtlcState::SENT_REMOVE_REVOCATION),
+            9 => Ok(HtlcState::SENT_REMOVE_ACK_COMMIT),
+            10 => Ok(HtlcState::RCVD_REMOVE_ACK_REVOCATION),
+            11 => Ok(HtlcState::RCVD_ADD_HTLC),
+            12 => Ok(HtlcState::RCVD_ADD_COMMIT),
+            13 => Ok(HtlcState::SENT_ADD_REVOCATION),
+            14 => Ok(HtlcState::SENT_ADD_ACK_COMMIT),
+            15 => Ok(HtlcState::SENT_REMOVE_HTLC),
+            16 => Ok(HtlcState::SENT_REMOVE_COMMIT),
+            17 => Ok(HtlcState::RCVD_REMOVE_REVOCATION),
+            18 => Ok(HtlcState::RCVD_REMOVE_ACK_COMMIT),
+            19 => Ok(HtlcState::SENT_REMOVE_ACK_REVOCATION),
+            n => Err(anyhow!("Unmapped HtlcState variant: {}", n)),
         }
     }
 }
@@ -798,30 +911,38 @@ impl<'de> Deserialize<'de> for AmountOrAny {
     where
         D: Deserializer<'de>,
     {
-        use serde::de::Error;
+        struct AmountOrAnyVisitor;
 
-        let value = serde_json::Value::deserialize(deserializer)?;
+        impl<'de> serde::de::Visitor<'de> for AmountOrAnyVisitor {
+            type Value = AmountOrAny;
 
-        match value {
-            serde_json::Value::String(s) => {
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an unsigned integer amount or \"any\"")
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(AmountOrAny::Amount(Amount::from_msat(v)))
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
                 if s.eq_ignore_ascii_case("any") {
                     Ok(AmountOrAny::Any)
                 } else {
-                    Ok(AmountOrAny::Amount(
-                        s.try_into()
-                            .map_err(|_| Error::custom("could not parse amount"))?,
-                    ))
+                    let v = s
+                        .parse::<u64>()
+                        .map_err(|_| E::custom("could not parse amount"))?;
+                    Ok(AmountOrAny::Amount(Amount::from_msat(v)))
                 }
             }
-            serde_json::Value::Number(n) => {
-                let msat = n
-                    .as_u64()
-                    .ok_or_else(|| Error::custom("could not parse amount"))?;
-
-                Ok(AmountOrAny::Amount(Amount::from_msat(msat)))
-            }
-            _ => Err(Error::custom("could not parse amount")),
         }
+
+        deserializer.deserialize_any(AmountOrAnyVisitor)
     }
 }
 
@@ -837,38 +958,52 @@ pub enum Feerate {
 impl TryFrom<&str> for Feerate {
     type Error = Error;
     fn try_from(s: &str) -> Result<Feerate> {
-        let number: u32 = s
-            .chars()
-            .map(|c| c.to_digit(10))
-            .take_while(|opt| opt.is_some())
-            .fold(0, |acc, digit| acc * 10 + (digit.unwrap() as u32));
+        if s.eq_ignore_ascii_case("slow") {
+            return Ok(Feerate::Slow);
+        } else if s.eq_ignore_ascii_case("normal") {
+            return Ok(Feerate::Normal);
+        } else if s.eq_ignore_ascii_case("urgent") {
+            return Ok(Feerate::Urgent);
+        }
 
-        let s = s.to_lowercase();
-        if s.ends_with("perkw") {
-            Ok(Feerate::PerKw(number))
-        } else if s.ends_with("perkb") {
-            Ok(Feerate::PerKb(number))
-        } else if s == "slow" {
-            Ok(Feerate::Slow)
-        } else if s == "normal" {
-            Ok(Feerate::Normal)
-        } else if s == "urgent" {
-            Ok(Feerate::Urgent)
-        } else {
-            Err(anyhow!("Unable to parse feerate from string: {}", s))
+        let bytes = s.as_bytes();
+        if bytes.len() > 5 {
+            let split = bytes.len() - 5;
+            let suffix = &bytes[split..];
+            let parse_rate = |num_str: &str| -> Result<u32> {
+                if !num_str.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(anyhow!("Unable to parse feerate from string: {}", s));
+                }
+                num_str
+                    .parse::<u32>()
+                    .with_context(|| format!("Unable to parse feerate from string: {}", s))
+            };
+            if suffix.eq_ignore_ascii_case(b"perkw") {
+                return Ok(Feerate::PerKw(parse_rate(&s[..split])?));
+            } else if suffix.eq_ignore_ascii_case(b"perkb") {
+                return Ok(Feerate::PerKb(parse_rate(&s[..split])?));
+            }
+        }
+
+        Err(anyhow!("Unable to parse feerate from string: {}", s))
+    }
+}
+
+impl Display for Feerate {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Feerate::Slow => f.write_str("slow"),
+            Feerate::Normal => f.write_str("normal"),
+            Feerate::Urgent => f.write_str("urgent"),
+            Feerate::PerKb(v) => write!(f, "{}perkb", v),
+            Feerate::PerKw(v) => write!(f, "{}perkw", v),
         }
     }
 }
 
 impl From<&Feerate> for String {
     fn from(f: &Feerate) -> String {
-        match f {
-            Feerate::Slow => "slow".to_string(),
-            Feerate::Normal => "normal".to_string(),
-            Feerate::Urgent => "urgent".to_string(),
-            Feerate::PerKb(v) => format!("{}perkb", v),
-            Feerate::PerKw(v) => format!("{}perkw", v),
-        }
+        f.to_string()
     }
 }
 
@@ -877,12 +1012,24 @@ impl<'de> Deserialize<'de> for Feerate {
     where
         D: Deserializer<'de>,
     {
-        let s: String = Deserialize::deserialize(deserializer)?;
-        let res: Feerate = s
-            .as_str()
-            .try_into()
-            .map_err(|e| serde::de::Error::custom(format!("{}", e)))?;
-        Ok(res)
+        struct FeerateVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FeerateVisitor {
+            type Value = Feerate;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a feerate string")
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Feerate::try_from(s).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(FeerateVisitor)
     }
 }
 
@@ -891,8 +1038,7 @@ impl Serialize for Feerate {
     where
         S: Serializer,
     {
-        let s: String = self.into();
-        serializer.serialize_str(&s)
+        serializer.collect_str(self)
     }
 }
 
@@ -901,6 +1047,18 @@ mod test {
     use crate::model::responses::FundchannelResponse;
 
     use super::*;
+
+    #[test]
+    fn test_channel_type_name_unknown() {
+        // A name we do not know must not fail the whole response.
+        let names: Vec<ChannelTypeName> =
+            serde_json::from_str(r#"["anchors/even", "some_future_type/even"]"#).unwrap();
+        assert!(matches!(names[0], ChannelTypeName::ANCHORS_EVEN));
+        assert!(matches!(names[1], ChannelTypeName::UNKNOWN));
+        assert_eq!(i32::from(names[1]), 6);
+        assert!(matches!(ChannelTypeName::from(6), ChannelTypeName::UNKNOWN));
+        assert!(matches!(ChannelTypeName::from(99), ChannelTypeName::UNKNOWN));
+    }
 
     #[test]
     fn test_short_channel_id_from_str() {
@@ -925,6 +1083,31 @@ mod test {
         ] {
             assert!(ShortChannelId::from_str(bad).is_err(), "{} parsed", bad);
         }
+    }
+
+    #[test]
+    fn test_short_channel_id_dir_from_str() {
+        let d0 = ShortChannelIdDir::from_str("1x2x3/0").unwrap();
+        assert_eq!(d0.short_channel_id.to_string(), "1x2x3");
+        assert_eq!(d0.direction, 0);
+
+        let d1 = ShortChannelIdDir::from_str("1x2x3/1").unwrap();
+        assert_eq!(d1.direction, 1);
+
+        for bad in ["1x2x3", "1x2x3/2", "1x2x3/-1", "1x2x3/0/1", "1x2x3/a"] {
+            assert!(ShortChannelIdDir::from_str(bad).is_err(), "{} parsed", bad);
+        }
+    }
+
+    #[test]
+    fn test_htlc_state_try_from_i32() {
+        assert_eq!(HtlcState::try_from(0).unwrap(), HtlcState::SENT_ADD_HTLC);
+        assert_eq!(
+            HtlcState::try_from(19).unwrap(),
+            HtlcState::SENT_REMOVE_ACK_REVOCATION
+        );
+        assert!(HtlcState::try_from(-1).is_err());
+        assert!(HtlcState::try_from(20).is_err());
     }
 
     #[test]
@@ -993,6 +1176,7 @@ mod test {
             ("urgent", Feerate::Urgent),
             ("12345perkb", Feerate::PerKb(12345)),
             ("54321perkw", Feerate::PerKw(54321)),
+            ("4294967295perkw", Feerate::PerKw(u32::MAX)),
         ];
 
         for (input, output) in tests.into_iter() {
@@ -1000,6 +1184,29 @@ mod test {
             assert_eq!(parsed, output);
             let serialized: String = (&parsed).into();
             assert_eq!(serialized, input);
+        }
+
+        assert_eq!(Feerate::try_from("SLOW").unwrap(), Feerate::Slow);
+        assert_eq!(Feerate::try_from("100PerKW").unwrap(), Feerate::PerKw(100));
+
+        for bad in [
+            "",
+            "perkw",
+            "perkb",
+            "abcperkb",
+            "-500perkw",
+            "+500perkw",
+            "123garbageperkw",
+            "4294967296perkw",
+            "99999999999perkb",
+            "🚀perkw",
+            "ééé",
+        ] {
+            assert!(
+                Feerate::try_from(bad).is_err(),
+                "expected error for {:?}",
+                bad
+            );
         }
     }
 
@@ -1017,6 +1224,9 @@ mod test {
         );
         let serialized: String = serde_json::to_string(&od).unwrap();
         assert_eq!(a, serialized);
+
+        assert!(serde_json::from_str::<OutputDesc>(r#"{}"#).is_err());
+        assert!(serde_json::from_str::<OutputDesc>(r#"{"a":1,"b":2}"#).is_err());
     }
 
     #[test]
@@ -1036,6 +1246,32 @@ mod test {
 
         let res = serde_json::to_string(&stream).unwrap();
         assert_eq!(res, "{\"31337\":\"0102030405\",\"42\":\"\"}");
+
+        // Deserialization sorts numerically ascending by `typ` (BOLT 1) rather than
+        // HashMap random order or lexicographical key order ("10" < "2").
+        let parsed: TlvStream =
+            serde_json::from_str(r#"{"31337":"0102030405","10":"0a","2":"02","42":""}"#).unwrap();
+        let types: Vec<u64> = parsed.entries.iter().map(|e| e.typ).collect();
+        assert_eq!(types, vec![2, 10, 42, 31337]);
+        assert_eq!(parsed.entries[0].value, vec![0x02]);
+        assert_eq!(parsed.entries[1].value, vec![0x0a]);
+        assert_eq!(parsed.entries[2].value, Vec::<u8>::new());
+        assert_eq!(parsed.entries[3].value, vec![1, 2, 3, 4, 5]);
+
+        let empty: TlvStream = serde_json::from_str("{}").unwrap();
+        assert!(empty.entries.is_empty());
+
+        for bad in [
+            r#"{"42":"zzzz"}"#,
+            r#"{"42":"abc"}"#,
+            r#"{"42":"01","42":"02"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<TlvStream>(bad).is_err(),
+                "expected error for {}",
+                bad
+            );
+        }
     }
 
     #[test]
@@ -1126,15 +1362,32 @@ impl<'de> Deserialize<'de> for OutputDesc {
     where
         D: Deserializer<'de>,
     {
-        let map: std::collections::HashMap<String, Amount> =
-            Deserialize::deserialize(deserializer)?;
+        struct OutputDescVisitor;
 
-        let (address, amount) = map.iter().next().unwrap();
+        impl<'de> serde::de::Visitor<'de> for OutputDescVisitor {
+            type Value = OutputDesc;
 
-        Ok(OutputDesc {
-            address: address.to_string(),
-            amount: *amount,
-        })
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a single-entry map of address to amount")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let (address, amount) = map
+                    .next_entry::<String, Amount>()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                if map.next_entry::<String, Amount>()?.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "OutputDesc must contain exactly one entry",
+                    ));
+                }
+                Ok(OutputDesc { address, amount })
+            }
+        }
+
+        deserializer.deserialize_map(OutputDescVisitor)
     }
 }
 
@@ -1324,17 +1577,38 @@ impl<'de> Deserialize<'de> for TlvStream {
     where
         D: Deserializer<'de>,
     {
-        let map: std::collections::HashMap<u64, String> = Deserialize::deserialize(deserializer)?;
+        struct TlvStreamVisitor;
 
-        let entries = map
-            .iter()
-            .map(|(k, v)| TlvEntry {
-                typ: *k,
-                value: hex::decode(v).unwrap(),
-            })
-            .collect();
+        impl<'de> serde::de::Visitor<'de> for TlvStreamVisitor {
+            type Value = TlvStream;
 
-        Ok(TlvStream { entries })
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of TLV type numbers to hex-encoded values")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some((typ, hex_val)) = map.next_entry::<u64, String>()? {
+                    let value = hex::decode(&hex_val).map_err(|e| {
+                        serde::de::Error::custom(format!("Invalid hex for TLV type {}: {}", typ, e))
+                    })?;
+                    entries.push(TlvEntry { typ, value });
+                }
+                entries.sort_by_key(|e| e.typ);
+                if let Some(dup) = entries.windows(2).find(|w| w[0].typ == w[1].typ) {
+                    return Err(serde::de::Error::custom(format!(
+                        "Duplicate TLV type {}",
+                        dup[0].typ
+                    )));
+                }
+                Ok(TlvStream { entries })
+            }
+        }
+
+        deserializer.deserialize_map(TlvStreamVisitor)
     }
 }
 
