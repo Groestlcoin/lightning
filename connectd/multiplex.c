@@ -177,7 +177,7 @@ static void free_all_subds(struct peer *peer)
 }
 
 /* Send warning, close connection to peer */
-static void send_warning(struct peer *peer, const char *fmt, ...)
+void send_warning(struct peer *peer, const char *fmt, ...)
 {
 	va_list ap;
 	u8 *msg;
@@ -383,6 +383,9 @@ static u8 *process_batch_elements(const tal_t *ctx, struct peer *peer, const u8 
 	const u8 *cursor = msg;
 	size_t plen = tal_count(msg);
 
+	if (taken(msg))
+		tal_steal(tmpctx, msg);
+
 	status_debug("Processing batch elements of %zu bytes. %s", plen,
 		     tal_hex(tmpctx, msg));
 
@@ -428,8 +431,6 @@ static u8 *process_batch_elements(const tal_t *ctx, struct peer *peer, const u8 
 		tal_arr_append(&ret, enc_msg);
 
 	} while(plen);
-
-	tal_free_if_taken(msg);
 
 	return ret;
 }
@@ -861,15 +862,10 @@ static void handle_ping_in(struct peer *peer, const u8 *msg)
 		inject_peer_msg(peer, take(pong));
 }
 
-static void handle_ping_reply(struct peer *peer, const u8 *msg)
+static void handle_ping_reply(struct peer *peer, const u8 *msg,
+			      const u8 *ignored)
 {
-	u8 *ignored;
 	size_t i;
-
-	/* We print this out because we asked for pong, so can't spam us... */
-	if (!fromwire_pong(msg, msg, &ignored))
-		status_peer_unusual(&peer->id, "Got malformed ping reply %s",
-				    tal_hex(tmpctx, msg));
 
 	/* We print this because dev versions of Core Lightning embed
 	 * version here: see check_ping_make_pong! */
@@ -886,9 +882,16 @@ static void handle_ping_reply(struct peer *peer, const u8 *msg)
 
 static void handle_pong_in(struct peer *peer, const u8 *msg)
 {
+	u8 *ignored;
+
+	if (!fromwire_pong(tmpctx, msg, &ignored)) {
+		send_warning(peer, "Malformed pong %s", tal_hex(tmpctx, msg));
+		return;
+	}
+
 	switch (peer->expecting_pong) {
 	case PONG_EXPECTED_COMMAND:
-		handle_ping_reply(peer, msg);
+		handle_ping_reply(peer, msg, ignored);
 		/* fall thru */
 	case PONG_EXPECTED_PROBING:
 		peer->expecting_pong = PONG_UNEXPECTED;
@@ -1003,7 +1006,12 @@ static bool handle_custommsg(struct daemon *daemon,
 			     struct peer *peer,
 			     const u8 *msg)
 {
-	enum peer_wire type = fromwire_peektype(msg);
+	int type = fromwire_peektype(msg);
+
+	if (type < 0) {
+		send_warning(peer, "Short message %s", tal_hex(tmpctx, msg));
+		return true;
+	}
 
 	/* Messages we expect to handle ourselves. */
 	if (peer_wire_is_internal(type))
@@ -1292,6 +1300,7 @@ static void maybe_update_channelid(struct subd *subd, const u8 *msg)
 		extract_channel_id(msg, &subd->channel_id);
 		break;
 	case WIRE_OPEN_CHANNEL2:
+		tal_free(subd->opener_revocation_basepoint);
 		subd->opener_revocation_basepoint
 			= extract_revocation_basepoint(subd, msg);
 		break;
@@ -1536,6 +1545,34 @@ static struct subd *new_subd(struct peer *peer,
 	return subd;
 }
 
+void drop_unclaimed_subd(struct peer *peer,
+			 const struct channel_id *channel_id)
+{
+	for (size_t i = 0; i < tal_count(peer->subds); i++) {
+		struct subd *subd = peer->subds[i];
+
+		/* Connected subds go away when their conn closes */
+		if (subd->conn)
+			continue;
+
+		if (!channel_id_eq(&subd->channel_id, channel_id)
+		    && !(subd->temporary_channel_id
+			 && channel_id_eq(subd->temporary_channel_id,
+					  channel_id)))
+			continue;
+
+		status_peer_debug(&peer->id,
+				  "Dropping unclaimed subd for %s",
+				  fmt_channel_id(tmpctx, channel_id));
+		tal_arr_remove(&peer->subds, i);
+		tal_free(subd);
+		i--;
+	}
+
+	/* We may have been waiting for that subd to take a message */
+	io_wake(&peer->peer_in);
+}
+
 static struct io_plan *close_peer_dev_disconnect(struct io_conn *peer_conn,
 						 struct peer *peer)
 {
@@ -1587,6 +1624,18 @@ static struct io_plan *read_body_from_peer_done(struct io_conn *peer_conn,
        /* Don't process packets while we're closing */
        if (peer->draining_state != NOT_DRAINING)
 	       return next_read(peer_conn, peer);
+
+	/* BOLT #1:
+	 *
+	 * After decryption, all Lightning messages are of the form:
+	 *
+	 * 1. `type`: a 2-byte big-endian field indicating the type of message
+	 */
+	if (fromwire_peektype(decrypted) < 0) {
+		send_warning(peer, "Short message %s",
+			     tal_hex(tmpctx, decrypted));
+		return next_read(peer_conn, peer);
+	}
 
        /* If we swallow this, just try again. */
        handled_start = time_mono();

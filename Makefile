@@ -630,7 +630,11 @@ PYLN_PATH=$(shell pwd)/lightningd:$(PATH)
 check-pyln-%: $(BIN_PROGRAMS) $(PKGLIBEXEC_PROGRAMS) $(PLUGINS)
 	@(cd contrib/$(shell echo $@ | cut -b 7-) && PATH=$(PYLN_PATH) PYTHONPATH=$(MY_CHECK_PYTHONPATH) uv run $(MAKE) check)
 
-check-python: check-python-flake8 check-pytest-pyln-proto check-pyln-client check-pyln-testing
+check-python: check-python-flake8 check-pytest-tools check-pytest-pyln-proto check-pyln-client check-pyln-testing
+
+.PHONY: check-pytest-tools
+check-pytest-tools:
+	uv run $(PYTEST) tools/tests/
 
 check-python-flake8:
 	@# E501 line too long (N > 79 characters)
@@ -714,10 +718,7 @@ check-grpc-breaking:
 	$(BUF) breaking cln-grpc/proto --against ".git#tag=$$tag,subdir=cln-grpc/proto"
 
 # Only lines added since BASE_REF are checked (doc/Makefile sets the
-# default): see tools/added-lines.sh.
-check-switch-default:
-	@tools/check-switch-default.py $(BASE_REF)
-
+# default): see tools/added_lines.py.
 check-comments:
 	@tools/check-comments.py $(BASE_REF)
 
@@ -735,7 +736,7 @@ check-commit-msgs:
 	@tools/check-commit-msgs.py $(BASE_REF)
 
 # This should NOT compile things!
-check-source: check-makefile check-whitespace check-spelling check-python-flake8 check-includes check-shellcheck check-setup_locale check-tmpctx check-discouraged-functions check-amount-access check-bad-sprintf check-wire-format check-source-bolt check-security check-msggen-grpc check-grpc-breaking check-switch-default check-comments check-unused-functions check-take-parent check-tab-indent check-commit-msgs
+check-source: check-makefile check-whitespace check-spelling check-python-flake8 check-includes check-shellcheck check-setup_locale check-tmpctx check-discouraged-functions check-amount-access check-bad-sprintf check-wire-format check-source-bolt check-security check-msggen-grpc check-grpc-breaking check-comments check-unused-functions check-take-parent check-tab-indent check-commit-msgs
 
 full-check: check check-source
 
@@ -893,6 +894,9 @@ endif
 
 # Everything depends on the CCAN headers, and Makefile
 $(CCAN_OBJS) $(CDUMP_OBJS): $(CCAN_HEADERS) Makefile ccan_compat.h
+
+# CCAN is imported from upstream, which allows default: in enum switches.
+$(CCAN_OBJS) $(CDUMP_OBJS): CWARNFLAGS := $(filter-out -Wswitch-enum -Wcovered-switch-default,$(CWARNFLAGS))
 
 # Except for CCAN, we treat everything else as dependent on external/ bitcoin/ common/ wire/ and all generated headers, and Makefile
 $(ALL_OBJS): $(BITCOIN_HEADERS) $(COMMON_HEADERS) $(CCAN_HEADERS) $(WIRE_HEADERS) $(ALL_GEN_HEADERS) $(EXTERNAL_HEADERS) Makefile | $(EXTERNAL_GEN_HEADERS)

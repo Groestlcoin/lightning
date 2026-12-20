@@ -779,30 +779,6 @@ static char *check_balances(const tal_t *ctx,
 				    &state->our_funding_pubkey,
 				    &state->their_funding_pubkey);
 
-	/*
-	 * BOLT #2:
-	 * The receiving node: ...
-	 * - MUST fail the negotiation if: ...
-	 *  - there are more than 252 inputs
-	 */
-	if (tx_state->psbt->num_inputs > MAX_FUNDING_INPUTS)
-		return tal_fmt(ctx,
-			       "Too many inputs. Have %zu,"
-			       " Max allowed %u",
-			       tx_state->psbt->num_inputs,
-			       MAX_FUNDING_INPUTS);
-	/*
-	 * BOLT #2:
-	 * The receiving node: ...
-	 * - MUST fail the negotiation if: ...
-	 *  - there are more than 252 outputs
-	 */
-	if (tx_state->psbt->num_outputs > MAX_FUNDING_OUTPUTS)
-		return tal_fmt(ctx, "Too many inputs. Have %zu,"
-			       " Max allowed %u",
-			       tx_state->psbt->num_outputs,
-			       MAX_FUNDING_OUTPUTS);
-
 	/* Find funding output, check balance */
 	if (find_txout(psbt,
 		       scriptpubkey_p2wsh(tmpctx, funding_wscript),
@@ -871,6 +847,8 @@ static char *check_balances(const tal_t *ctx,
 	for (size_t i = 0; i < psbt->num_inputs; i++) {
 		struct amount_sat amt =
 			psbt_input_get_amount(psbt, i);
+		/* Witnesses are unknown until tx_signatures, so both sides must count every input the same way */
+		size_t input_weight = psbt_input_get_min_weight(psbt, i);
 
 		/* Add to total balance check */
 		if (!amount_sat_add(&tot_input_amt,
@@ -887,15 +865,13 @@ static char *check_balances(const tal_t *ctx,
 					    initiator_inputs, amt);
 			assert(ok);
 
-			initiator_weight +=
-				psbt_input_get_weight(psbt, i, PSBT_GUESS_ZERO);
+			initiator_weight += input_weight;
 		} else {
 			ok = amount_sat_add(&accepter_inputs,
 					    accepter_inputs, amt);
 			assert(ok);
 
-			accepter_weight +=
-				psbt_input_get_weight(psbt, i, PSBT_GUESS_ZERO);
+			accepter_weight += input_weight;
 		}
 	}
 	tot_output_amt = AMOUNT_SAT(0);
@@ -1618,9 +1594,18 @@ static void init_changeset(struct tx_state *tx_state, struct wally_psbt *psbt)
 	tx_state->changeset = psbt_get_changeset(tx_state, empty_psbt, psbt);
 }
 
-static void handle_tx_abort(struct state *state, u8 *msg)
+static void handle_tx_abort(struct state *state, u8 *msg, bool awaiting_rbf_ack)
 {
 	const char *desc;
+
+	if (awaiting_rbf_ack) {
+		struct channel_id cid;
+		u8 *data;
+
+		if (!fromwire_tx_abort(tmpctx, msg, &cid, &data))
+			open_err_fatal(state, "Parsing tx_abort %s", tal_hex(msg, msg));
+		check_channel_id(state, &cid, &state->channel_id);
+	}
 
 	/*
 	 * BOLT #2:
@@ -1634,7 +1619,9 @@ static void handle_tx_abort(struct state *state, u8 *msg)
 		/* If they sent this after their tx-sigs, it's a
 		 * protocol error (they MUST NOT send tx_abort after
 		 * transmitting tx_signatures). */
-		if (state->tx_state->remote_funding_sigs_rcvd)
+		/* While waiting for an RBF ack, tx_state still describes the
+		 * previous attempt, not the unsigned candidate being aborted. */
+		if (!awaiting_rbf_ack && state->tx_state->remote_funding_sigs_rcvd)
 			open_err_fatal(state, "tx-abort rcvd after"
 				       " tx-sigs");
 
@@ -1652,7 +1639,7 @@ static void handle_tx_abort(struct state *state, u8 *msg)
 		 * signatures the peer may still broadcast, so lightningd
 		 * must remember the channel (it checks our sigs-sent flag
 		 * before deleting anything). */
-		if (state->tx_state->local_funding_sigs_sent)
+		if (!awaiting_rbf_ack && state->tx_state->local_funding_sigs_sent)
 			status_unusual("tx-abort rcvd after we sent tx-sigs;"
 				       " remembering channel");
 
@@ -1703,7 +1690,8 @@ static u8 *handle_channel_ready(struct state *state, u8 *msg)
 
 /*~ Handle random messages we might get during opening negotiation, (eg. gossip)
  * returning the first non-handled one, or NULL if we aborted negotiation. */
-static u8 *opening_negotiate_msg(const tal_t *ctx, struct state *state)
+static u8 *opening_negotiate_msg(const tal_t *ctx, struct state *state,
+				 bool awaiting_rbf_ack)
 {
 	/* This is an event loop of its own.  That's generally considered poor
 	 * form, but we use it in a very limited way. */
@@ -1772,7 +1760,7 @@ static u8 *opening_negotiate_msg(const tal_t *ctx, struct state *state)
 				dualopen_shutdown(state);
 			return NULL;
 		case WIRE_TX_ABORT:
-			handle_tx_abort(state, msg);
+			handle_tx_abort(state, msg, awaiting_rbf_ack);
 			return NULL;
 		case WIRE_TX_INIT_RBF:
 		case WIRE_OPEN_CHANNEL2:
@@ -1850,7 +1838,7 @@ static bool run_tx_interactive(struct state *state,
 		 * they have to re-affirm every time  */
 		they_complete = false;
 
-		msg = opening_negotiate_msg(tmpctx, state);
+		msg = opening_negotiate_msg(tmpctx, state, false);
 		if (!msg)
 			return false;
 		t = fromwire_peektype(msg);
@@ -2174,7 +2162,7 @@ static bool run_tx_interactive(struct state *state,
 			they_complete = true;
 			break;
 		case WIRE_TX_ABORT:
-			handle_tx_abort(state, msg);
+			handle_tx_abort(state, msg, false);
 			return false;
 		case WIRE_INIT:
 		case WIRE_ERROR:
@@ -2234,6 +2222,31 @@ static bool run_tx_interactive(struct state *state,
 				return false;
 			psbt = *orig_psbt;
 		}
+	}
+
+	/* Checked before anything looks at the inputs: with
+	 * require_confirmed_inputs, each one costs a bitcoind lookup. */
+	/* BOLT #2:
+	 * The receiving node: ...
+	 * - MUST fail the negotiation if: ...
+	 *  - there are more than 252 inputs
+	 */
+	if (psbt->num_inputs > MAX_FUNDING_INPUTS) {
+		open_abort(state, "Too many inputs. Have %zu,"
+			   " Max allowed %u",
+			   psbt->num_inputs, MAX_FUNDING_INPUTS);
+		return false;
+	}
+	/* BOLT #2:
+	 * The receiving node: ...
+	 * - MUST fail the negotiation if: ...
+	 *  - there are more than 252 outputs
+	 */
+	if (psbt->num_outputs > MAX_FUNDING_OUTPUTS) {
+		open_abort(state, "Too many outputs. Have %zu,"
+			   " Max allowed %u",
+			   psbt->num_outputs, MAX_FUNDING_OUTPUTS);
+		return false;
 	}
 
 	/* Sort psbt! */
@@ -2418,7 +2431,7 @@ static u8 *accepter_commits(struct state *state,
 	peer_write(state->pps, take(commit_msg));
 
 	/* Wait for the peer to send us our commitment tx signature */
-	msg = opening_negotiate_msg(tmpctx, state);
+	msg = opening_negotiate_msg(tmpctx, state, false);
 	if (!msg) {
 		*err_reason = NULL;
 		tal_free(pbase);
@@ -2516,6 +2529,7 @@ static void accepter_start(struct state *state, const u8 *oc2_msg)
 	struct bitcoin_blkid chain_hash;
 	struct tlv_opening_tlvs *open_tlv;
 	struct channel_id cid, full_cid;
+	struct peer_feerate_error feerate_error;
 	char *err_reason;
 	u8 *msg;
 	struct amount_sat total, our_accept;
@@ -2524,7 +2538,7 @@ static void accepter_start(struct state *state, const u8 *oc2_msg)
 
 	state->our_role = TX_ACCEPTER;
 
-	if (!fromwire_open_channel2(tmpctx, oc2_msg, &chain_hash,
+	if (!fromwire_open_channel2_with_feerate_error(tmpctx, oc2_msg, &chain_hash,
 				    &cid,
 				    &tx_state->feerate_per_kw_funding,
 				    &state->feerate_per_kw_commitment,
@@ -2545,17 +2559,11 @@ static void accepter_start(struct state *state, const u8 *oc2_msg)
 				     * as they send it to us again in `channel_ready` */
 				    &state->second_per_commitment_point[REMOTE],
 				    &state->channel_flags,
-				    &open_tlv))
-		open_err_fatal(state, "Parsing open_channel2 %s",
-			       tal_hex(tmpctx, oc2_msg));
-
-	state->require_confirmed_inputs[REMOTE] =
-		open_tlv->require_confirmed_inputs != NULL;
-
-	if (open_tlv->upfront_shutdown_script)
-		set_remote_upfront_shutdown(state, open_tlv->upfront_shutdown_script);
-	else
-		state->upfront_shutdown_script[REMOTE] = NULL;
+				    &open_tlv, &feerate_error)
+	    && !feerate_error.field)
+		/* No verified channel ID yet: never send an all-channels error. */
+		open_err_warn(state, "Parsing open_channel2 %s",
+			      tal_hex(tmpctx, oc2_msg));
 
 	/* BOLT #2:
 	 * When sending `open_channel2`, the peer's revocation basepoint is unknown.
@@ -2565,13 +2573,29 @@ static void accepter_start(struct state *state, const u8 *oc2_msg)
 	derive_tmp_channel_id(&state->channel_id, /* Temporary! */
 			      &state->their_points.revocation);
 	if (!channel_id_eq(&state->channel_id, &cid)) {
+		if (channel_id_is_all(&cid))
+			open_err_warn(state, "open_channel2 supplied a zero channel_id");
 		peer_failed_err(state->pps, &cid,
 				"open_channel2 channel_id incorrect."
 				" Expected %s, received %s",
-				fmt_channel_id(tmpctx,
-					       &state->channel_id),
+				fmt_channel_id(tmpctx, &state->channel_id),
 				fmt_channel_id(tmpctx, &cid));
 	}
+
+	if (feerate_error.field) {
+		negotiation_failed(state, "%s %u outside sanity bounds (1..%u)",
+				   feerate_error.field, feerate_error.perkw,
+				   (u32)FEERATE_CEILING);
+		return;
+	}
+
+	state->require_confirmed_inputs[REMOTE] =
+		open_tlv->require_confirmed_inputs != NULL;
+
+	if (open_tlv->upfront_shutdown_script)
+		set_remote_upfront_shutdown(state, open_tlv->upfront_shutdown_script);
+	else
+		state->upfront_shutdown_script[REMOTE] = NULL;
 
 	/* Now state->channel_id is set, so an abort is one the opener can
 	 * match up, check the feerates: do it before anything else we might
@@ -2725,6 +2749,8 @@ static void accepter_start(struct state *state, const u8 *oc2_msg)
 						&state->local_upfront_shutdown_wallet_index,
 						&tx_state->rates))
 		master_badmsg(WIRE_DUALOPEND_GOT_OFFER_REPLY, msg);
+	tal_steal(tx_state, tx_state->psbt);
+	tal_steal(tx_state, tx_state->rates);
 
 	if (!tx_state->psbt)
 		tx_state->psbt = create_psbt(tx_state, 0, 0,
@@ -3097,9 +3123,10 @@ static u8 *opener_commits(struct state *state,
 	peer_billboard(false, "channel open: commitment sent, waiting for reply");
 
 	/* Wait for the peer to send us our commitment tx signature */
-	msg = opening_negotiate_msg(tmpctx, state);
+	msg = opening_negotiate_msg(tmpctx, state, false);
 	if (!msg) {
 		*err_reason = NULL;
+		tal_free(pbase);
 		revert_channel_state(state);
 		return NULL;
 	}
@@ -3109,6 +3136,7 @@ static u8 *opener_commits(struct state *state,
 					  &remote_sig);
 	if (error) {
 		*err_reason = tal_fmt(tmpctx, "Commit sig error: %s", error);
+		tal_free(pbase);
 		revert_channel_state(state);
 		return NULL;
 	}
@@ -3127,7 +3155,7 @@ static u8 *opener_commits(struct state *state,
 static void opener_start(struct state *state, u8 *msg)
 {
 	struct tlv_opening_tlvs *open_tlv;
-	struct tlv_accept_tlvs *a_tlv;
+	struct tlv_accept_tlvs *a_tlv = NULL;
 	struct channel_id cid;
 	char *err_reason;
 	struct amount_sat total;
@@ -3153,6 +3181,7 @@ static void opener_start(struct state *state, u8 *msg)
 					    &state->channel_type,
 					    &expected_rates))
 		master_badmsg(WIRE_DUALOPEND_OPENER_INIT, msg);
+	tal_steal(tx_state, tx_state->psbt);
 
 	state->our_role = TX_INITIATOR;
 	wally_psbt_get_locktime(tx_state->psbt, &locktime);
@@ -3238,9 +3267,9 @@ static void opener_start(struct state *state, u8 *msg)
 		       " accept_channel2");
 
 	/* ... since their reply should be immediate. */
-	msg = opening_negotiate_msg(tmpctx, state);
+	msg = opening_negotiate_msg(tmpctx, state, false);
 	if (!msg)
-		return;
+		goto cleanup;
 
 	if (!fromwire_accept_channel2(state, msg, &cid,
 				      &tx_state->accepter_funding,
@@ -3262,8 +3291,6 @@ static void opener_start(struct state *state, u8 *msg)
 				      &a_tlv))
 		open_err_fatal(state,  "Parsing accept_channel2 %s",
 			       tal_hex(msg, msg));
-	/* FIXME: why? */
-	notleak(a_tlv);
 
 	if (!channel_id_eq(&cid, &state->channel_id)) {
 		struct channel_id future_chan_id;
@@ -3315,7 +3342,7 @@ static void opener_start(struct state *state, u8 *msg)
 		 * which works as expected as long as
 		 * these messages are queued+processed sequentially */
 		open_abort(state, "%s", "Abort requested");
-		return;
+		goto cleanup;
 	}
 
 	/* BOLT #2:
@@ -3325,7 +3352,7 @@ static void opener_start(struct state *state, u8 *msg)
 	if (!a_tlv->channel_type) {
 		negotiation_failed(state,
 				   "Missing channel_type in accept_channel2");
-		return;
+		goto cleanup;
 	}
 	if (!featurebits_eq(a_tlv->channel_type,
 			    state->channel_type->features)) {
@@ -3333,7 +3360,7 @@ static void opener_start(struct state *state, u8 *msg)
 				   "Return unoffered channel_type: %s",
 				   fmt_featurebits(tmpctx,
 						   a_tlv->channel_type));
-		return;
+		goto cleanup;
 	}
 
 	/* If we've requested funds and they've failed to provide
@@ -3350,7 +3377,7 @@ static void opener_start(struct state *state, u8 *msg)
 						  *state->requested_lease),
 				   fmt_amount_sat(tmpctx,
 						  tx_state->accepter_funding));
-		return;
+		goto cleanup;
 	}
 
 	/* BOLT- #2:
@@ -3370,7 +3397,7 @@ static void opener_start(struct state *state, u8 *msg)
 							   expected_rates),
 					   lease_rates_fmt(tmpctx,
 							   rates));
-			return;
+			goto cleanup;
 		}
 
 
@@ -3393,7 +3420,7 @@ static void opener_start(struct state *state, u8 *msg)
 
 		if (err_msg) {
 			open_abort(state, "%s", err_msg);
-			return;
+			goto cleanup;
 		}
 
 		/* BOLT- #2:
@@ -3410,7 +3437,7 @@ static void opener_start(struct state *state, u8 *msg)
 					  &tx_state->lease_fee)) {
 			negotiation_failed(state,
 					   "Unable to calculate lease fee");
-			return;
+			goto cleanup;
 		}
 
 		/* Add it to the accepter's total */
@@ -3425,7 +3452,7 @@ static void opener_start(struct state *state, u8 *msg)
 							  tx_state->accepter_funding),
 					   fmt_amount_sat(tmpctx,
 							  tx_state->lease_fee));
-			return;
+			goto cleanup;
 		}
 
 		tx_state->lease_commit_sig
@@ -3436,8 +3463,8 @@ static void opener_start(struct state *state, u8 *msg)
 		tx_state->lease_chan_max_ppt
 			= rates->channel_fee_max_proportional_thousandths;
 	}
-	/* Keep memleak detector happy! */
-	tal_free(expected_rates);
+	expected_rates = tal_free(expected_rates);
+	a_tlv = tal_free(a_tlv);
 
 	/* Check that total funding doesn't overflow */
 	if (!amount_sat_add(&total, tx_state->opener_funding,
@@ -3531,6 +3558,11 @@ static void opener_start(struct state *state, u8 *msg)
 	 * is where openingd ends). However, now we wait for both our peer
 	 * to send us the tx sigs *and* for master to send us the tx sigs. */
 	wire_sync_write(REQ_FD, take(msg));
+	return;
+
+cleanup:
+	tal_free(expected_rates);
+	tal_free(a_tlv);
 }
 
 static bool check_funding_feerate(u32 proposed_next_feerate,
@@ -3684,7 +3716,7 @@ static void rbf_local_start(struct state *state, u8 *msg)
 				   state->tx_state->feerate_per_kw_funding)) {
 		open_abort(state, "Proposed funding feerate (%u) invalid",
 			   tx_state->feerate_per_kw_funding);
-		return;
+		goto free_rbf_ctx;
 	}
 
 	/* Have you sent us everything we need yet ? */
@@ -3694,7 +3726,7 @@ static void rbf_local_start(struct state *state, u8 *msg)
 		open_abort(state, "%s",
 			   "Still waiting for remote funding sigs"
 			   " for last open attempt");
-		return;
+		goto free_rbf_ctx;
 	}
 
 	wally_psbt_get_locktime(tx_state->psbt, &locktime);
@@ -3721,22 +3753,28 @@ static void rbf_local_start(struct state *state, u8 *msg)
 	peer_write(state->pps, take(msg));
 
 	/* ... since their reply should be immediate. */
-	msg = opening_negotiate_msg(tmpctx, state);
+	msg = opening_negotiate_msg(tmpctx, state, true);
 	if (!msg) {
 		open_abort(state, "%s", "Unable to init rbf");
-		return;
+		goto free_rbf_ctx;
 	}
 
 	if (!fromwire_tx_ack_rbf(tmpctx, msg, &cid, &ack_rbf_tlvs)) {
 		open_abort(state, "Parsing tx_ack_rbf %s",
 			   tal_hex(tmpctx, msg));
-		return;
+		goto free_rbf_ctx;
 	}
 
 	peer_billboard(false, "channel rbf: ack received");
 	check_channel_id(state, &cid, &state->channel_id);
 
 	if (ack_rbf_tlvs && ack_rbf_tlvs->funding_output_contribution) {
+		if (*ack_rbf_tlvs->funding_output_contribution < 0) {
+			open_abort(state,
+				   "Negative funding_output_contribution %"PRIi64,
+				   *ack_rbf_tlvs->funding_output_contribution);
+			return;
+		}
 		tx_state->accepter_funding =
 			amount_sat(*ack_rbf_tlvs->funding_output_contribution);
 
@@ -3765,7 +3803,7 @@ static void rbf_local_start(struct state *state, u8 *msg)
 			   " Remote sats %s",
 			   fmt_amount_sat(tmpctx, tx_state->accepter_funding),
 			   fmt_amount_sat(tmpctx, tx_state->opener_funding));
-		return;
+		goto free_rbf_ctx;
 	}
 	/* Check that total funding doesn't exceed allowed channel capacity */
 	if (amount_sat_greater(total,
@@ -3773,7 +3811,7 @@ static void rbf_local_start(struct state *state, u8 *msg)
 						   state->their_features))) {
 		open_abort(state, "Total funding_satoshis %s too large",
 			   fmt_amount_sat(tmpctx, total));
-		return;
+		goto free_rbf_ctx;
 	}
 
 	/* If their new amount is less than the lease we asked for,
@@ -3789,7 +3827,7 @@ static void rbf_local_start(struct state *state, u8 *msg)
 						  *state->requested_lease),
 				   fmt_amount_sat(tmpctx,
 						  tx_state->accepter_funding));
-		return;
+		goto free_rbf_ctx;
 	}
 
 	/* Now that we know the total of the channel, we can set the reserve */
@@ -3806,7 +3844,7 @@ static void rbf_local_start(struct state *state, u8 *msg)
 	    || !check_dust_limit(tmpctx, &tx_state->remoteconf,
 				 &tx_state->localconf, false, &err_reason)) {
 		open_abort(state, "%s", err_reason);
-		return;
+		goto free_rbf_ctx;
 	}
 
 	/*  Promote tx_state */
@@ -3820,12 +3858,15 @@ static void rbf_local_start(struct state *state, u8 *msg)
 
 	/* We merge with RBF's we've initiated now */
 	rbf_wrap_up(state, tx_state, total);
+
+free_rbf_ctx:
 	tal_free(rbf_ctx);
 }
 
 static void rbf_remote_start(struct state *state, const u8 *rbf_msg)
 {
 	struct channel_id cid;
+	struct peer_feerate_error feerate_error;
 	struct tx_state *tx_state;
 	char *err_reason;
 	struct amount_sat total;
@@ -3841,10 +3882,11 @@ static void rbf_remote_start(struct state *state, const u8 *rbf_msg)
 	tx_state = new_tx_state(rbf_ctx);
 	ack_rbf_tlvs = tlv_tx_ack_rbf_tlvs_new(tmpctx);
 
-	if (!fromwire_tx_init_rbf(tmpctx, rbf_msg, &cid,
+	if (!fromwire_tx_init_rbf_with_feerate_error(tmpctx, rbf_msg, &cid,
 				  &tx_state->tx_locktime,
 				  &tx_state->feerate_per_kw_funding,
-				  &init_rbf_tlvs))
+				  &init_rbf_tlvs, &feerate_error)
+	    && !feerate_error.field)
 		open_err_fatal(state, "Parsing tx_init_rbf %s",
 			       tal_hex(tmpctx, rbf_msg));
 
@@ -3865,10 +3907,32 @@ static void rbf_remote_start(struct state *state, const u8 *rbf_msg)
 		goto free_rbf_ctx;
 	}
 
+	if (feerate_error.field) {
+		negotiation_failed(state, "funding_feerate_perkw %u outside sanity bounds (1..%u)",
+				   feerate_error.perkw, (u32)FEERATE_CEILING);
+		goto free_rbf_ctx;
+	}
+
 	/* Maybe they want a different funding amount! */
 	if (init_rbf_tlvs && init_rbf_tlvs->funding_output_contribution) {
+		if (*init_rbf_tlvs->funding_output_contribution < 0) {
+			open_abort(state,
+				   "Negative funding_output_contribution %"PRIi64,
+				   *init_rbf_tlvs->funding_output_contribution);
+			goto free_rbf_ctx;
+		}
 		tx_state->opener_funding =
 			amount_sat(*init_rbf_tlvs->funding_output_contribution);
+
+		if (amount_sat_greater(tx_state->opener_funding,
+				       max_channel_funding(state->our_features,
+							   state->their_features))) {
+			open_abort(state,
+				   "opener's funding_satoshis %s too large",
+				   fmt_amount_sat(tmpctx,
+						  tx_state->opener_funding));
+			goto free_rbf_ctx;
+		}
 
 		if (!amount_sat_eq(tx_state->opener_funding,
 				   state->tx_state->opener_funding))
@@ -3935,7 +3999,7 @@ static void rbf_remote_start(struct state *state, const u8 *rbf_msg)
 		goto free_rbf_ctx;
 	}
 
-	if (!fromwire_dualopend_got_rbf_offer_reply(state, msg,
+	if (!fromwire_dualopend_got_rbf_offer_reply(tx_state, msg,
 						    &tx_state->accepter_funding,
 						    &tx_state->psbt))
 		master_badmsg(WIRE_DUALOPEND_GOT_RBF_OFFER_REPLY, msg);
@@ -4420,7 +4484,7 @@ static u8 *handle_peer_in(struct state *state)
 		rbf_remote_start(state, msg);
 		return NULL;
 	case WIRE_TX_ABORT:
-		handle_tx_abort(state, msg);
+		handle_tx_abort(state, msg, false);
 		return NULL;
 	case WIRE_ANNOUNCEMENT_SIGNATURES:
 		handle_announcement_signatures(state, msg);

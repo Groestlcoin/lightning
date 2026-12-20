@@ -84,6 +84,123 @@ def test_connect_basic(node_factory):
     assert l1.rpc.listpeers(l2id)['peers'][0]['num_channels'] == 2
 
 
+def test_short_and_truncated_frames_disconnect(node_factory):
+    """Short (<2-byte) frames and truncated known messages must close the peer."""
+    l1 = node_factory.get_node(options={"dev-no-ping-timer": None})
+
+    WIRE_ONION_MESSAGE = 513
+    WIRE_QUERY_SHORT_CHANNEL_IDS = 261
+    WIRE_QUERY_CHANNEL_RANGE = 263
+
+    cases = [
+        ("empty", b""),
+        ("1-byte", b"\x01"),
+        ("truncated pong", struct.pack(">H", WIRE_PONG)),
+        ("truncated onion_message", struct.pack(">H", WIRE_ONION_MESSAGE)),
+        (
+            "truncated query_short_channel_ids",
+            struct.pack(">H", WIRE_QUERY_SHORT_CHANNEL_IDS),
+        ),
+        (
+            "truncated query_channel_range",
+            struct.pack(">H", WIRE_QUERY_CHANNEL_RANGE),
+        ),
+    ]
+
+    for idx, (label, payload) in enumerate(cases):
+        lconn = wire.connect(
+            wire.PrivateKey(bytes([0x30 + idx] * 32)),
+            wire.PublicKey(bytes.fromhex(l1.info["id"])),
+            "127.0.0.1",
+            l1.port,
+        )
+        lconn.connection.settimeout(3)
+        msg = lconn.read_message()
+        assert struct.unpack(">H", msg[:2])[0] == WIRE_INIT
+        body = msg[2:]
+        glen = struct.unpack(">H", body[0:2])[0]
+        off = 2 + glen
+        fstart = off + 2
+        flen = struct.unpack(">H", body[off:fstart])[0]
+        fend = fstart + flen
+        theirs = body[fstart:fend]
+        lconn.send_message(
+            struct.pack(">HH", WIRE_INIT, 0) + struct.pack(">H", len(theirs)) + theirs
+        )
+
+        # Wait until connectd finishes init before sending malformed frame.
+        lconn.send_message(struct.pack(">HHH", WIRE_PING, 1, 0))
+        while True:
+            m = lconn.read_message()
+            if struct.unpack(">H", m[:2])[0] == WIRE_PONG:
+                break
+
+        lconn.send_message(payload)
+
+        # Expect a warning followed by EOF / connection close.
+        saw_warning = False
+        closed = False
+        try:
+            while True:
+                m = lconn.read_message()
+                if not m:
+                    closed = True
+                    break
+                if struct.unpack(">H", m[:2])[0] == WIRE_WARNING:
+                    saw_warning = True
+        except (EOFError, OSError, ValueError):
+            closed = True
+
+        lconn.connection.close()
+        assert saw_warning, f"expected warning for {label}"
+        assert closed, f"expected connection close for {label}"
+
+
+def test_init_reject_warning_noise_framing(node_factory):
+    """Rejection warning on init feature mismatch must use Noise framing."""
+    l1 = node_factory.get_node()
+
+    # Unknown compulsory (even) feature bit 200 -> "Unsupported feature 200"
+    lconn = wire.connect(
+        wire.PrivateKey(bytes([0x21] * 32)),
+        wire.PublicKey(bytes.fromhex(l1.info["id"])),
+        "127.0.0.1",
+        l1.port,
+    )
+    lconn.connection.settimeout(5)
+    msg = lconn.read_message()
+    assert struct.unpack(">H", msg[:2])[0] == WIRE_INIT
+
+    feats = featurebits(200)
+    lconn.send_message(
+        struct.pack(">HH", WIRE_INIT, 0) + struct.pack(">H", len(feats)) + feats
+    )
+    reply = lconn.read_message()
+    assert struct.unpack(">H", reply[:2])[0] == WIRE_WARNING
+    assert b"Unsupported feature 200" in reply
+    lconn.connection.close()
+
+    # Missing dependency: basic_mpp (17) without payment_secret (15)
+    lconn = wire.connect(
+        wire.PrivateKey(bytes([0x22] * 32)),
+        wire.PublicKey(bytes.fromhex(l1.info["id"])),
+        "127.0.0.1",
+        l1.port,
+    )
+    lconn.connection.settimeout(5)
+    msg = lconn.read_message()
+    assert struct.unpack(">H", msg[:2])[0] == WIRE_INIT
+
+    feats = featurebits(17)
+    lconn.send_message(
+        struct.pack(">HH", WIRE_INIT, 0) + struct.pack(">H", len(feats)) + feats
+    )
+    reply = lconn.read_message()
+    assert struct.unpack(">H", reply[:2])[0] == WIRE_WARNING
+    assert b"Feature 16 requires feature 14" in reply
+    lconn.connection.close()
+
+
 def test_remote_addr(node_factory, bitcoind):
     """Check address discovery (BOLT1 #917) init remote_addr works as designed:
 
@@ -2331,6 +2448,38 @@ def test_lockin_between_restart(node_factory, bitcoind):
     # All should be good.
     l1.daemon.wait_for_log(' to CHANNELD_NORMAL')
     l2.daemon.wait_for_log(' to CHANNELD_NORMAL')
+
+
+@pytest.mark.openchannel('v1')
+@pytest.mark.openchannel('v2')
+@pytest.mark.parametrize('rescan', [0, 1])
+def test_lockin_peer_ready_after_restart(node_factory, bitcoind, rescan):
+    """The peer's first channel_ready arrives after we restarted with the
+    funding already deeper than the startup rescan: we must still lock in."""
+    l1, l2 = node_factory.get_nodes(2, opts={'may_reconnect': True})
+    l1.rpc.connect(l2.info['id'], 'localhost', l2.port)
+
+    l1.fundwallet(10**6 + 1000000)
+    l1.rpc.fundchannel(l2.info['id'], 10**6)
+
+    # l2 goes down before the funding confirms, so it cannot send
+    # channel_ready.
+    l2.stop()
+
+    # l1 sees the funding get deeper than its startup rescan.
+    bitcoind.generate_block(10, wait_for_mempool=1)
+    sync_blockheight(bitcoind, [l1])
+    l1.daemon.opts['rescan'] = rescan
+    l1.restart()
+
+    # l2 comes back, sees the funding and sends its first channel_ready.
+    l2.start()
+    l1.rpc.connect(l2.info['id'], 'localhost', l2.port)
+    l2.daemon.wait_for_log(' to CHANNELD_NORMAL')
+
+    # l1 must lock in as soon as it has the channel_ready, without a new block.
+    l1.daemon.wait_for_log('Got channel_ready')
+    assert only_one(l1.rpc.listpeerchannels()['channels'])['state'] == 'CHANNELD_NORMAL'
 
 
 @pytest.mark.openchannel('v1')
@@ -5855,13 +6004,21 @@ def test_parallel_opens(node_factory, bitcoind, executor):
         wait_for(lambda: len([o for o in l1.rpc.listfunds()['outputs']
                               if o['status'] == 'confirmed']) == opens)
 
-    def open_all(l1, l2):
-        for _ in range(opens):
+    def open_some(l1, l2, num):
+        for _ in range(num):
             l1.rpc.fundchannel(l2.info['id'], 10**6)
 
-    futs = [executor.submit(open_all, l1, l2) for l1, l2 in zip(openers, peers)]
-    for fut in futs:
-        fut.result(TIMEOUT)
+    MAX_INFLIGHT_OPENS = 3
+    for done in range(0, opens, MAX_INFLIGHT_OPENS):
+        num = min(MAX_INFLIGHT_OPENS, opens - done)
+        futs = [executor.submit(open_some, l1, l2, num) for l1, l2 in zip(openers, peers)]
+        for fut in futs:
+            fut.result(TIMEOUT)
+
+        bitcoind.generate_block(1, wait_for_mempool=num * pairs)
+        for l2 in peers:
+            wait_for(lambda: all('short_channel_id' in c
+                                 for c in l2.rpc.listpeerchannels()['channels']))
 
     for node in nodes:
         assert not node.daemon.is_in_log(r'Owning subdaemon channeld died \(0\)')

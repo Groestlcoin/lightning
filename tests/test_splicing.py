@@ -140,6 +140,11 @@ def test_splice_feerate_too_high(node_factory, bitcoind):
     # Both sides agree feerate_max is 15000 * max_fee_multiplier.
     assert l2.rpc.feerates('perkw')['perkw']['max_acceptable'] == 150000
 
+    commitment_rates_sql = ("SELECT channel_id, hstate, feerate_per_kw FROM channel_feerates "
+                            "ORDER BY channel_id, hstate")
+    commitment_rates = l2.db_query(commitment_rates_sql)
+    assert commitment_rates
+
     # force_feerate gets us past *our* check on what we're willing to pay,
     # which leaves l2's bound as the thing under test.
     funds_result = l1.rpc.fundpsbt("111722sat", 0, 0, excess_as_change=True)
@@ -164,6 +169,32 @@ def test_splice_feerate_too_high(node_factory, bitcoind):
     threading.Thread(target=_splice, daemon=True).start()
 
     l2.daemon.wait_for_log(r'Splice feerate_perkw 200000 is above our maximum 150000')
+    assert l2.db_query("SELECT channel_id FROM channel_funding_inflights") == []
+    assert l2.db_query(commitment_rates_sql) == commitment_rates
+
+
+@pytest.mark.openchannel('v1')
+@unittest.skipIf(TEST_NETWORK != 'regtest', 'elementsd doesnt yet support PSBT features we need')
+def test_splice_out_exceeds_balance(node_factory, bitcoind):
+    l1, l2 = node_factory.line_graph(2, fundamount=1000000,
+                                     wait_for_announce=True,
+                                     opts={'allow_warning': True,
+                                           'may_reconnect': True})
+    chan_id = l1.get_channel_id(l2)
+
+    funds_result = l1.rpc.addpsbtoutput(100000)
+
+    # l2 refuses on receipt of splice_init, so the splice_ack l1 is waiting
+    # for never arrives - run it in a daemon thread so the test can proceed
+    def _splice():
+        try:
+            l1.rpc.splice_init(chan_id, -1000001, funds_result['psbt'])
+        except Exception:
+            pass
+
+    threading.Thread(target=_splice, daemon=True).start()
+
+    l2.daemon.wait_for_log(r'Splice contribution -1000001sat exceeds peer balance')
 
 
 @pytest.mark.openchannel('v1')
